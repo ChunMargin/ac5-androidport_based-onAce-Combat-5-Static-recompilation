@@ -40,7 +40,8 @@ if(PS2_CLEANROOM)
   message(STATUS "PS2_CLEANROOM=ON: building clean-room runtime (no generated/ or bundled ps2_image.bin)")
   set(GENERATED_SOURCES
       runtime/src/ps2_cleanroom.c
-      runtime/src/ps2_r5900_interp.c)
+      runtime/src/ps2_r5900_interp.c
+      runtime/src/ps2_arm64_jit.c)
 elseif(EXISTS "${GEN_DIR}/ps2_func_table.c")
   file(GLOB GENERATED_SOURCES CONFIGURE_DEPENDS "${GEN_DIR}/ps2_code_*.c")
   list(APPEND GENERATED_SOURCES
@@ -137,6 +138,7 @@ list(APPEND RUNTIME_SOURCES ${IMGUI_SOURCES})
 if(PS2_CLEANROOM)
   set_source_files_properties(runtime/src/ps2_cleanroom.c PROPERTIES COMPILE_OPTIONS "-O2")
   set_source_files_properties(runtime/src/ps2_r5900_interp.c PROPERTIES COMPILE_OPTIONS "-O3")
+  set_source_files_properties(runtime/src/ps2_arm64_jit.c PROPERTIES COMPILE_OPTIONS "-O3")
 else()
   set(GEN_COMPILE_OPTIONS "${GEN_OPT}" "-DPS2_GENERATED_CODE=1")
   if(PS2_HOOK_ENTRIES)

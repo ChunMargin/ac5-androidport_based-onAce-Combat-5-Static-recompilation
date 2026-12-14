@@ -118,7 +118,7 @@ static void exec_madd(ps2_ctx *ctx, int rs, int rt, int rd, int pipe, int is_sig
     wr64(ctx, rd, ctx->lo.ud[pipe]);
 }
 
-static void exec_cop2(ps2_ctx *ctx, u32 pc, u32 w) {
+void ps2_r5900_exec_cop2(ps2_ctx *ctx, u32 pc, u32 w) {
     int rs = (int)((w >> 21) & 0x1Fu);
     int rt = (int)((w >> 16) & 0x1Fu);
     int rd = (int)((w >> 11) & 0x1Fu);
@@ -269,7 +269,7 @@ static void exec_cop2(ps2_ctx *ctx, u32 pc, u32 w) {
     }
 }
 
-static void exec_mmi(ps2_ctx *ctx, u32 pc, u32 w) {
+void ps2_r5900_exec_mmi(ps2_ctx *ctx, u32 pc, u32 w) {
     int rs = (int)((w >> 21) & 0x1Fu);
     int rt = (int)((w >> 16) & 0x1Fu);
     int rd = (int)((w >> 11) & 0x1Fu);
@@ -569,11 +569,11 @@ static void exec_single_insn(ps2_ctx *ctx, u32 pc, u32 w, u32 *ee_slots) {
         ps2_unimplemented(ctx, pc, w);
         return;
     case 0x11u: exec_cop1(ctx, pc, w); return;
-    case 0x12u: exec_cop2(ctx, pc, w); return;
+    case 0x12u: ps2_r5900_exec_cop2(ctx, pc, w); return;
     case 0x18u: case 0x19u: wr64(ctx, rt, ru64(ctx, rs) + (u64)(s64)simm); return; /* DADDI/DADDIU */
     case 0x1Au: if (rt != 0) ctx->r[rt].ud[0] = ps2_ldl(eff, ctx->r[rt].ud[0]); return; /* LDL */
     case 0x1Bu: if (rt != 0) ctx->r[rt].ud[0] = ps2_ldr(eff, ctx->r[rt].ud[0]); return; /* LDR */
-    case 0x1Cu: exec_mmi(ctx, pc, w); return;
+    case 0x1Cu: ps2_r5900_exec_mmi(ctx, pc, w); return;
     case 0x1Eu: if (rt != 0) ps2_r128(&ctx->r[rt], eff); return; /* LQ */
     case 0x1Fu: ps2_w128(eff, rq_ptr(ctx, rt)); return; /* SQ */
     case 0x20u: wr64(ctx, rt, (u64)(s64)(s8)ps2_r8(eff)); return; /* LB */

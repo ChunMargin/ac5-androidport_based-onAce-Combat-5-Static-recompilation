@@ -5,6 +5,9 @@
 #include "ps2_ui_mobile.h"
 #include "ps2_settings.h"
 #include "ps2_perf.h"
+#ifdef PS2_CLEANROOM
+#include "ps2_arm64_jit.h"
+#endif
 
 #include "imgui.h"
 #include <SDL3/SDL.h>
@@ -186,6 +189,16 @@ void write_status_json(char *out, int cap, bool include_dump) {
         vp.simulated ? "true" : "false");
     json_append_escaped(out, (size_t)cap, &pos, vp.label);
     app("\"}");
+
+#ifdef PS2_CLEANROOM
+    {
+        int jit_on = 0, jit_hit = 0;
+        u32 jit_blks = 0, jit_kb = 0;
+        ps2_arm64_jit_stats(&jit_on, &jit_blks, &jit_kb, &jit_hit);
+        app(",\"jit\":{\"active\":%s,\"blocks\":%u,\"code_kb\":%u,\"cache_hit\":%s}",
+            jit_on ? "true" : "false", jit_blks, jit_kb, jit_hit ? "true" : "false");
+    }
+#endif
 
     if (include_dump) {
         ps2_touch_validation val;

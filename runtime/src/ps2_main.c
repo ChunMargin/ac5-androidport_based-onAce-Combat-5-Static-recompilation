@@ -12,6 +12,7 @@
 #include "rn.h"
 #ifdef PS2_CLEANROOM
 #include "ps2_cleanroom.h"
+#include "ps2_arm64_jit.h"
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -292,6 +293,9 @@ void ps2_finish(const char *why) {
     }
     ps2_cap_report();
     ps2_state_dump_if_armed();
+#ifdef PS2_CLEANROOM
+    ps2_arm64_jit_save_cache();
+#endif
     fflush(stdout);
     _exit(0);
 }
@@ -492,6 +496,20 @@ static void *android_guest_main(void *arg) {
     clock_t t0 = clock();
 
     ps2_kernel_attach_main_thread();
+
+#ifdef PS2_CLEANROOM
+    {
+        static int rn_inited = 0;
+        if (!rn_inited) {
+            rn_inited = 1;
+            rn_init();
+            rn_dump_init();
+            rn_vp_init();
+            rn_intent_init();
+            rn_fixes_init();
+        }
+    }
+#endif
 
     ps2_cpu.r[29].ud[0] = 0x01FFFF00u;
     ps2_cpu.r[28].ud[0] = 0;
@@ -889,14 +907,9 @@ int main(int argc, char **argv) {
         static android_guest_args ga;
 #ifdef PS2_CLEANROOM
         (void)disc;
-        rn_init();
-        rn_dump_init();
-        rn_vp_init();
-        rn_intent_init();
-        rn_fixes_init();
         ps2_settings_load();
         ps2_video_hidden(want_hidden);
-        if (ps2_video_init_inline("Ace Combat 5 - Clean-Room Port", 640, 448) != 0) {
+        if (ps2_video_init_inline("Ace Combat 5 - Android Port", 640, 448) != 0) {
             ps2_log("android: ps2_video_init_inline failed");
             return 1;
         }

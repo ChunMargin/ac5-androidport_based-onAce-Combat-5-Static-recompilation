@@ -17,28 +17,16 @@ Unofficial port to **Android (`arm64-v8a`, Vulkan 1.3 + SDL3 + Dear ImGui + Touc
   ```powershell
   git clone --depth 1 --branch release-3.4.x https://github.com/libsdl-org/SDL.git third_party/SDL3
   ```
-- **Python 3.12+** (standard library only, for `ps2recomp`)
-- Personal **`SLUS_208.51`** ELF executable & **`Ace Combat 5 (SLUS-20851)`** ISO
+- **Python 3.12+** (only needed for optional static AOT builds with `-Pps2Cleanroom=OFF`)
+- Personal **`Ace Combat 5 (SLUS-20851)`** NTSC-U ISO (`SLUS_208.51` is extracted and verified on-device at runtime)
 
 ---
 
-## 1. Recompile `SLUS_208.51` into `generated/`
+## 1. Build APK
 
-Extract `SLUS_208.51` from the root of the *Ace Combat 5* (NTSC-U) ISO, then run:
+### A. Default Build (Zero Bundled Game Binaries, ARM64 JIT)
 
-```powershell
-.\scripts\recomp_ac5.ps1 -ElfPath "C:\path\to\SLUS_208.51"
-```
-
-This script verifies the file size (`3,634,092` bytes) and SHA-256 (`C3594227605307806592416DBD723BF5771952E279EE281A40DA305426667385`), then generates `generated/` along with `ps2_image.bin`.
-
----
-
-## 2. Build APK
-
-### A. Full Build (with `generated/`)
-
-Recommended automated build/deploy command (automatically sets `JAVA_HOME`, builds Release APK with `-O2/-O3/-O1`, installs via ADB, launches, and verifies `status` telemetry JSON):
+The default Android Gradle configuration enables `-DPS2_CLEANROOM=ON`, producing a lightweight `~6 MB` APK with no bundled PS2 binaries (`ps2_image.bin` is omitted). Recommended automated build/deploy command (automatically sets `JAVA_HOME`, builds Release APK with `-O2/-O3/-O1`, installs via ADB, launches, and verifies `status` telemetry JSON):
 
 ```powershell
 .\scripts\ac5_adb.ps1 build-deploy -Release -Launch
@@ -48,46 +36,54 @@ Or manually via Gradle:
 
 ```powershell
 cd android
-gradle assembleRelease
+.\gradlew.bat assembleRelease
 # or for a debug build:
-gradle assembleDebug
+.\gradlew.bat assembleDebug
 ```
 
-Output APK: `android/app/build/outputs/apk/release/app-release.apk` (or `debug/app-debug.apk`). Both variants enable `isDebuggable=true` during development so `AGENT_CMD` and logcat diagnostics remain active.
-During Android builds, CMake compiles **18 SPIR-V shaders** into `android/app/src/main/assets/shaders/` using the NDK `glslc` (11 standard shaders + 3 mobile GPU compatibility variants: `gs_nodual.frag.spv`, `mesh_nodual.frag.spv`, `mesh_noclip.vert.spv` + 4 `-DNO_DISCARD` Early-Z opaque variants: `gs_opaque.frag.spv`, `gs_nodual_opaque.frag.spv`, `mesh_opaque.frag.spv`, `mesh_nodual_opaque.frag.spv`) and copies `generated/ps2_image.bin` to `android/app/src/main/assets/ps2_image.bin`.
+Output APK: `android/app/build/outputs/apk/release/app-release.apk` (or `debug/app-debug.apk`). Both variants currently enable `isDebuggable=true` during development so `AGENT_CMD` and logcat diagnostics remain active.
+During Android builds, CMake compiles **18 SPIR-V shaders** into `android/app/src/main/assets/shaders/` using the NDK `glslc` (11 standard shaders + 3 mobile GPU compatibility variants: `gs_nodual.frag.spv`, `mesh_nodual.frag.spv`, `mesh_noclip.vert.spv` + 4 `-DNO_DISCARD` Early-Z opaque variants: `gs_opaque.frag.spv`, `gs_nodual_opaque.frag.spv`, `mesh_opaque.frag.spv`, `mesh_nodual_opaque.frag.spv`).
 
-### B. Stub Smoke-Test Build (without `generated/`)
+### B. Optional Static AOT Build (with `generated/`)
 
-To test the Vulkan 1.3 pipeline, Dear ImGui, and Touch Overlay on a device before generating `generated/`:
+If you want to bundle AOT-compiled C functions from `tools/ps2recomp` instead of using the on-device ARM64 JIT, first extract `SLUS_208.51` (`3,634,092` bytes, SHA-256 `C3594227605307806592416DBD723BF5771952E279EE281A40DA305426667385`) and run:
+
+```powershell
+.\scripts\recomp_ac5.ps1 -ElfPath "C:\path\to\SLUS_208.51"
+cd android
+.\gradlew.bat assembleRelease -Pps2Cleanroom=OFF
+```
+
+### C. Stub Smoke-Test Build (without `generated/`)
+
+To test the Vulkan 1.3 pipeline, Dear ImGui, and Touch Overlay without guest execution:
 
 ```powershell
 cd android
-gradle assembleDebug -Pps2AndroidStub=ON
+.\gradlew.bat assembleDebug -Pps2AndroidStub=ON
 ```
 
 ---
 
-## 3. Install & Push ISO to Device (`adb`)
+## 2. Install & Import ISO
 
-1. Install the APK:
-   ```powershell
-   adb install -r android\app\build\outputs\apk\release\app-release.apk
-   ```
-2. Launch the app once so Android creates its external files directory, or push the ISO directly to the app's external storage:
+1. Install the APK (`adb install -r android\app\build\outputs\apk\release\app-release.apk`).
+2. **Recommended (In-App Picker):** Launch the app and tap **Import ISO** on the Welcome Screen to pick your NTSC-U *Ace Combat 5* (`SLUS-20851`) ISO via Android SAF (`ACTION_OPEN_DOCUMENT`). Permission is persisted across launches.
+3. **Alternative (ADB Push):** Launch once or push the ISO directly to the app's external files directory:
    ```powershell
    adb push "C:\path\to\ac5.iso" /sdcard/Android/data/com.ac5recomp.android/files/ac5.iso
    ```
    *(Alternative: extract the disc contents into `/sdcard/Android/data/com.ac5recomp.android/files/disc/` containing `SYSTEM.CNF`.)*
-3. If the app is already open on the setup overlay, tap **Re-scan Storage** (or send `.\scripts\ac5_adb.ps1 cmd "rescan"`).
+4. If the app is already open on the setup overlay, tap **Re-scan Storage** (or send `.\scripts\ac5_adb.ps1 cmd "rescan"`).
 
 ### Android File Locations
 
-- **Settings & Pipeline Cache (Internal):** `/data/data/com.ac5recomp.android/files/ac5_settings.ini` and `ac5_pipelines.{cache,keys}`
+- **Settings, JIT & Pipeline Caches (Internal):** `/data/data/com.ac5recomp.android/files/` (`ac5_settings.ini`, `ac5_pipelines.{cache,keys}`, `ac5_arm64_cache.bin`, `ac5_image_cache.bin`)
 - **ISO / Disc, Memory Cards & Mods (External):** `/sdcard/Android/data/com.ac5recomp.android/files/` (`ac5.iso`, `saves/`, `mods/`)
 
 ---
 
-## 4. Controls on Android
+## 3. Controls on Android
 
 - **Screen Orientation:** Locked to **Landscape-Only** (`android:screenOrientation="sensorLandscape"` + `SDL_HINT_ORIENTATIONS="LandscapeLeft LandscapeRight"`), using breakpoint-driven layouts for `COMPACT_LANDSCAPE` (phones) and `TABLET` (`dp_h >= 500`).
 - **Bluetooth/USB Gamepads:** Automatically detected by SDL3 (DualSense, DualShock 4, Xbox, etc.). When an external gamepad is actively used, the touch overlay auto-hides and reappears on screen touch.
@@ -104,7 +100,7 @@ gradle assembleDebug -Pps2AndroidStub=ON
 
 ---
 
-## 5. Mobile GPU Vulkan Compatibility (ARM Mali & Adreno)
+## 4. Mobile GPU Vulkan Compatibility (ARM Mali & Adreno)
 
 The Vulkan runtime (`runtime/src/ps2_video.c`) and shaders (`runtime/shaders/`) include hardware-capability-gated fallback paths while keeping desktop/Adreno behavior unchanged:
 
@@ -115,7 +111,7 @@ The Vulkan runtime (`runtime/src/ps2_video.c`) and shaders (`runtime/shaders/`) 
 
 ---
 
-## 6. Logcat Debugging, Autonomous ADB CLI & Troubleshooting
+## 5. Logcat Debugging, Autonomous ADB CLI & Troubleshooting
 
 All runtime logs (`ps2_log` / `ps2_fatal`) are forwarded to Android Logcat under tag `AC5Recomp` (and `AC5Agent` for command bridge telemetry):
 
@@ -149,12 +145,15 @@ adb logcat -d -b crash -t 80
 
 ---
 
-## 7. Module Architecture & References
+## 6. Module Architecture & References
 
 | Module | Primary Role |
 | :--- | :--- |
-| [AC5Activity.java](android/app/src/main/java/com/ac5recomp/android/AC5Activity.java) | `SDLActivity`, immersive bars, `WindowInsets` JNI forwarding (`nativeSetSafeInsets`), and `AGENT_CMD` `BroadcastReceiver`. |
-| [ps2_android.c](runtime/src/ps2_android.c) | Internal/external storage paths, ISO/disc discovery, atomic safe-area insets, and 8 MB pthread helper. |
+| [AC5Activity.java](android/app/src/main/java/com/ac5recomp/android/AC5Activity.java) | `SDLActivity`, immersive bars, `WindowInsets` JNI forwarding (`nativeSetSafeInsets`), SAF `ACTION_OPEN_DOCUMENT` ISO picker, and `AGENT_CMD` `BroadcastReceiver`. |
+| [ps2_android.c](runtime/src/ps2_android.c) | Internal/external storage paths, ISO/SAF FD discovery, atomic safe-area insets, setup overlay state, and 8 MB stack pthread helper. |
+| [ps2_cleanroom.c](runtime/src/ps2_cleanroom.c) | On-device ISO/ELF extractor, SHA-256 verification, ELF segment loader (`ac5_image_cache.bin`), and HLE override/hook dispatcher (`-DPS2_CLEANROOM`). |
+| [ps2_r5900_interp.c](runtime/src/ps2_r5900_interp.c) | R5900 EE interpreter (CPU, MMI, COP0, COP1 FPU, COP2 VU0) used as the differential oracle and JIT helper/fallback engine. |
+| [ps2_arm64_jit.c](runtime/src/ps2_arm64_jit.c) | Native ARM64 block-chained JIT compiler ([ps2_arm64_emit.h](runtime/include/ps2_arm64_emit.h)), W^X `mmap`/`mprotect` arena, differential self-test, and relocatable disk cache (`ac5_arm64_cache.bin`). |
 | [ps2_ui.cpp](runtime/src/ps2_ui.cpp) | UI state machine (`GAME`, `SETUP`, `SETTINGS`, `TOUCH_EDITOR`), setup overlay, shared widgets, and Desktop menu. |
 | [ps2_ui_mobile.cpp](runtime/src/ps2_ui_mobile.cpp) | Breakpoint-driven Mobile UI (`TABLET`, `COMPACT_LANDSCAPE`), `ui_theme.ini` parser, and `SimViewport`. |
 | [ps2_touch.cpp](runtime/src/ps2_touch.cpp) | Edge-anchored `responsive_v3` touch engine (9 clusters / 19 controls incl. `L3`/`R3`), 4 presets, and **Configure Touch Layout** editor. |

@@ -6,7 +6,7 @@ Unofficial **Android (`arm64-v8a`)** port and mobile optimization fork of *Ace C
 
 > **Legal Notice:** There is no copyrighted game code or asset data in this repository (`SLUS_208.51`, `ac5.iso`, and `generated/` are never included or committed). You must supply your own personal NTSC-U (`SLUS-20851`) disc image, and the recompiler builds the C sources locally on your machine.
 
-The game's main EE CPU code isn't emulated: `tools/ps2recomp` translates every MIPS function ahead of time into C23 compiled with Clang/GCC, while the runtime handles GS (Vulkan), VU vector units, SPU2 + NuStream audio, MPEG2 IPU video, IOP modules, memory cards, and controllers. Aircraft, cockpit, terrain, ground objects, sky, and HUD elements render natively through Vulkan, with remaining screens emulated seamlessly through the GS path.
+The default Android build (`-DPS2_CLEANROOM=ON`) ships a lightweight `~6 MB` APK with zero bundled game binaries or copyrighted disc assets: at first launch, users import their own NTSC-U (`SLUS-20851`) ISO through the in-app **Import ISO** (Android SAF) flow or ADB, and the runtime extracts/validates the PS2 executable on-device and executes it via a native **ARM64 block-chained JIT** (`ps2_arm64_jit.c`) with persistent relocatable disk caching (`ac5_arm64_cache.bin`), while Desktop builds (`ac5`, `gsreplay`) continue using ahead-of-time C sources in `generated/` emitted by `tools/ps2recomp`. In both modes, the runtime handles GS (Vulkan), VU vector units / native VU1 (`rn_vp`), SPU2 + NuStream audio, MPEG2 IPU video, IOP modules, memory cards, and controllers. Aircraft, cockpit, terrain, ground objects, sky, and HUD elements render natively through Vulkan, with remaining screens emulated seamlessly through the GS path.
 
 ---
 
@@ -24,7 +24,8 @@ The game's main EE CPU code isn't emulated: `tools/ps2recomp` translates every M
 
 ## Android Port Highlights (`arm64-v8a`)
 
-- **Mobile-First Responsive UI & Touch Overlay:** Landscape-only (`COMPACT_LANDSCAPE` phones & `TABLET` form factors), hardware cutout/gesture `WindowInsets` awareness, external gamepad auto-hide/resume, and an edge-anchored 9-cluster / 19-control touch engine (`L3`/`R3` included, 8-way D-Pad diagonal sweep, floating sticks, 4 ergonomic presets, plus a live WYSIWYG **Configure Touch Layout** editor).
+- **Lightweight Zero-Asset Android Package & ARM64 JIT (`-DPS2_CLEANROOM=ON` Default):** Default Android builds produce an `~6 MB` APK with zero bundled PS2 binaries (`ps2_image.bin` absent), validate/extract `SLUS_208.51` directly from the user's ISO on-device, run a native **ARM64 block-chained JIT** backed by an R5900 differential oracle (`ps2_r5900_interp.c`) and persistent cache (`ac5_arm64_cache.bin`), and arm native VU1 programs (`rn_vp`). Optional static AOT Android builds remain available via `-Pps2Cleanroom=OFF`.
+- **In-App ISO Picker (SAF) & Mobile-First Responsive UI:** Welcome Screen supports Android Storage Access Framework (**Import ISO**) plus automatic disc scanning (`ac5.iso`), landscape-only layouts (`COMPACT_LANDSCAPE` phones & `TABLET`), hardware cutout/gesture `WindowInsets` awareness, external gamepad auto-hide/resume, and an edge-anchored 9-cluster / 19-control touch engine (`L3`/`R3` included, 8-way D-Pad diagonal sweep, floating sticks, 4 ergonomic presets, plus a live WYSIWYG **Configure Touch Layout** editor).
 - **Mobile GPU Vulkan 1.3 Compatibility:**
   - `NO_DUAL_SRC_BLEND` (`*_nodual.frag.spv`) single-source alpha fallback for GPUs without `dualSrcBlend` (e.g., ARM Mali-G615 MC6).
   - `NO_CLIP_DISTANCE` (`mesh_noclip.vert.spv`) non-clip vertex variant when `shaderClipDistance=0`.
@@ -32,7 +33,7 @@ The game's main EE CPU code isn't emulated: `tools/ps2recomp` translates every M
 - **Mid-Range Memory, I/O & TBDR Optimizations (Phases 1–3 Complete):**
   - Thread-safe LRU texture slot & `VkImage` recycling (`VK_MAX_TEXTURES = 8,192` + Android exact-size soft-cap reuse) preventing late-stage texture exhaustion.
   - `-DNO_DISCARD` (`*_opaque.frag.spv`) fragment variants restoring hardware Early-Z / LRZ / FPK, `R16G16B16A16_SFLOAT` color-clip targets, transient `ov_comp` depth, `pread()` 2 MB VFS read-ahead cache, and `128 KB` chunked NuStream audio streaming.
-  - Verified live at **60 fps** in Mission 1 on both **Xiaomi 14T (Mali-G615 MC6)** and **Xiaomi Pad 7 (Adreno 732)** with **12/12 PASS** multi-aspect UI audits.
+  - Verified live in Stage 1 (Mission 1) at **100.0% real-time guest EE clock (`59.9 fields/s`, `0` dropped fields)** with `arm64-jit` + persistent cache active on both **Xiaomi Pad 7 (Adreno 732)** (`~52–53 fps` host display at `2x` internal res, slightly GPU-bound) and **Xiaomi 14T (Mali-G615 MC6)** (`~29–34 fps` GPU-bound at `2x` due to framebuffer self-reads and high draw count), alongside **12/12 PASS** multi-aspect UI audits. **(Very early development — GPU/display-rate optimizations ongoing.)**
 
 ---
 
@@ -41,27 +42,22 @@ The game's main EE CPU code isn't emulated: `tools/ps2recomp` translates every M
 For full step-by-step instructions, see **[ANDROID_PORT.md](ANDROID_PORT.md)**.
 
 ### 1. Prerequisites
-- **Android SDK** (`compileSdk 35`, `minSdk 29`), **Android NDK r27+** (Clang 18+ with `__attribute__((musttail))`), **CMake >= 3.22.1**, **Ninja**, **JDK 17 or 21**, **Python 3.12+**.
-- Your personal NTSC-U copy of *Ace Combat 5* (`SLUS_208.51` + `ac5.iso`).
+- **Android SDK** (`compileSdk 35`, `minSdk 29`), **Android NDK r27+** (`27.3.13750724`), **CMake >= 3.22.1**, **Ninja**, **JDK 17 or 21**.
+- Your personal NTSC-U copy of *Ace Combat 5: The Unsung War* (`SLUS-20851`) ISO.
 - **SDL3** source checkout in `third_party/SDL3` (not vendored in git):
   ```powershell
   git clone --depth 1 --branch release-3.4.x https://github.com/libsdl-org/SDL.git third_party/SDL3
   ```
 
-### 2. Recompile `SLUS_208.51` into `generated/`
-Extract `SLUS_208.51` from the root of your NTSC-U ISO (must be `3,634,092` bytes, SHA-256 `C3594227605307806592416DBD723BF5771952E279EE281A40DA305426667385`), then run:
-```powershell
-.\scripts\recomp_ac5.ps1 -ElfPath "C:\path\to\SLUS_208.51"
-```
-
-### 3. Build, Install & Push ISO via ADB
-Build & deploy the Release APK automatically with the helper CLI:
+### 2. Build & Install APK
+Build & deploy the default ~6 MB Release APK directly (no `generated/` required):
 ```powershell
 .\scripts\ac5_adb.ps1 build-deploy -Release -Launch
 ```
-*(Or manually inside `android/`: `.\gradlew.bat assembleRelease`, then `adb install -r app\build\outputs\apk\release\app-release.apk`.)*
+*(Or manually inside `android/`: `.\gradlew.bat assembleRelease`, then `adb install -r app\build\outputs\apk\release\app-release.apk`. To build with static AOT sources in `generated/` instead, run `.\scripts\recomp_ac5.ps1` and pass `-Pps2Cleanroom=OFF`.)*
 
-Push your personal ISO to the app's external files directory:
+### 3. Supply Your ISO
+Launch the app and tap **Import ISO** on the Welcome Screen to select your NTSC-U *Ace Combat 5* (`SLUS-20851`) ISO via Android's system file picker, **or** push it over ADB:
 ```powershell
 adb push "C:\path\to\ac5.iso" /sdcard/Android/data/com.ac5recomp.android/files/ac5.iso
 ```
