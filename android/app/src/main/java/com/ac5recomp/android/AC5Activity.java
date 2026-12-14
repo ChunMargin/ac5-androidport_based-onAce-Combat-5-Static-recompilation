@@ -13,6 +13,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
+import android.system.Os;
 import android.util.Log;
 import android.view.DisplayCutout;
 import android.view.View;
@@ -64,6 +65,13 @@ public class AC5Activity extends SDLActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         sInstance = this;
+        Intent launchIntent = getIntent();
+        if (launchIntent != null && "1".equals(launchIntent.getStringExtra("RECOMPLAUNCHER"))) {
+            try {
+                Os.setenv("RECOMPLAUNCHER", "1", true);
+            } catch (Exception ignored) {
+            }
+        }
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

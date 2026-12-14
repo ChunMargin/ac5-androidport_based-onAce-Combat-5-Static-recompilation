@@ -5,6 +5,26 @@ plugins {
 val stubProp = (project.findProperty("ps2AndroidStub")?.toString() ?: "OFF")
 val cleanroomProp = (project.findProperty("ps2Cleanroom")?.toString()
     ?: if (stubProp.equals("ON", ignoreCase = true)) "OFF" else "ON")
+val appVersionCode = (project.findProperty("ps2VersionCode")?.toString()
+    ?: System.getenv("AC5_VERSION_CODE"))?.toIntOrNull() ?: 1
+val appVersionName = project.findProperty("ps2VersionName")?.toString()
+    ?: System.getenv("AC5_VERSION_NAME")
+    ?: "0.1.0-alpha"
+
+val ksPath = project.findProperty("androidKeystorePath")?.toString()
+    ?: System.getenv("ANDROID_KEYSTORE_PATH")
+val ksStorePassword = project.findProperty("androidKeystorePassword")?.toString()
+    ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
+val ksAlias = project.findProperty("androidKeyAlias")?.toString()
+    ?: System.getenv("ANDROID_KEY_ALIAS")
+val ksKeyPassword = project.findProperty("androidKeyPassword")?.toString()
+    ?: System.getenv("ANDROID_KEY_PASSWORD")
+val hasReleaseKeystore = !ksPath.isNullOrBlank() &&
+    !ksStorePassword.isNullOrBlank() &&
+    !ksAlias.isNullOrBlank() &&
+    !ksKeyPassword.isNullOrBlank() &&
+    file(ksPath).exists()
+val debuggableProp = project.findProperty("ps2Debuggable")?.toString()?.toBooleanStrictOrNull()
 
 android {
     namespace = "com.ac5recomp.android"
@@ -15,8 +35,8 @@ android {
         applicationId = "com.ac5recomp.android"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-alpha"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -35,11 +55,26 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                storeFile = file(ksPath!!)
+                storePassword = ksStorePassword
+                keyAlias = ksAlias
+                keyPassword = ksKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            isDebuggable = true
-            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = debuggableProp ?: !hasReleaseKeystore
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
         debug {
             isDebuggable = true

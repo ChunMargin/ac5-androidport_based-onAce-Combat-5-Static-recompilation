@@ -15,6 +15,7 @@ static atomic_int cfg_dirty;
 static atomic_int cfg_save_pending;
 static int cfg_file_disabled;
 static char cfg_path[1024];
+static char user_data_dir[1024];
 
 static const char *const act_names[PS2_ACT_COUNT] = {
     "Select", "L3", "R3", "Start",
@@ -195,6 +196,12 @@ void ps2_settings_defaults(ps2_settings *s) {
     s->internal_res = 2;
     s->show_fps = 1;
     s->ui_scale = 1.25f;
+#else
+    {
+        const char *mode = getenv("RECOMPLAUNCHER_MODE");
+        if (mode && !strcmp(mode, "bigpicture"))
+            s->window_mode = PS2_WIN_BORDERLESS;
+    }
 #endif
 }
 
@@ -300,12 +307,34 @@ void ps2_settings_disable_file(void) {
     cfg_file_disabled = !(e && *e);
 }
 
+void ps2_set_user_data_dir(const char *dir) {
+    if (!dir || !*dir) {
+        user_data_dir[0] = 0;
+    } else {
+        size_t n;
+        snprintf(user_data_dir, sizeof user_data_dir, "%s", dir);
+        n = strlen(user_data_dir);
+        while (n > 1 && (user_data_dir[n - 1] == '/' || user_data_dir[n - 1] == '\\')) {
+            if (n == 3 && user_data_dir[1] == ':') break;
+            user_data_dir[--n] = 0;
+        }
+    }
+    cfg_path[0] = 0;
+}
+
+const char *ps2_user_data_dir(void) {
+    return user_data_dir[0] ? user_data_dir : NULL;
+}
+
 const char *ps2_settings_path(void) {
     if (!cfg_path[0]) {
         const char *e = getenv("PS2_SETTINGS_FILE");
-        const char *base = SDL_GetBasePath();
         if (e && *e) snprintf(cfg_path, sizeof cfg_path, "%s", e);
-        else snprintf(cfg_path, sizeof cfg_path, "%sac5_settings.ini", base ? base : "");
+        else if (user_data_dir[0]) snprintf(cfg_path, sizeof cfg_path, "%s/ac5_settings.ini", user_data_dir);
+        else {
+            const char *base = SDL_GetBasePath();
+            snprintf(cfg_path, sizeof cfg_path, "%sac5_settings.ini", base ? base : "");
+        }
     }
     return cfg_path;
 }

@@ -327,6 +327,17 @@ if(ANDROID)
 else()
   add_dependencies(ac5 shaders)
   add_dependencies(gsreplay shaders)
+  if(EXISTS "${CMAKE_SOURCE_DIR}/recomplauncher.json")
+    add_custom_command(
+      OUTPUT "${CMAKE_BINARY_DIR}/recomplauncher.json"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              "${CMAKE_SOURCE_DIR}/recomplauncher.json" "${CMAKE_BINARY_DIR}/recomplauncher.json"
+      DEPENDS "${CMAKE_SOURCE_DIR}/recomplauncher.json"
+      COMMENT "Copying recomplauncher.json into build directory")
+    add_custom_target(copy_recomplauncher_json ALL
+      DEPENDS "${CMAKE_BINARY_DIR}/recomplauncher.json")
+    add_dependencies(ac5 copy_recomplauncher_json)
+  endif()
 endif()
 
 include(CheckCSourceCompiles)

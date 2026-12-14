@@ -84,6 +84,8 @@ void ps2_settings_save(void);
 int  ps2_settings_save_pending(void);
 void ps2_settings_disable_file(void);
 const char *ps2_settings_path(void);
+void ps2_set_user_data_dir(const char *dir);
+const char *ps2_user_data_dir(void);
 void ps2_settings_touch(int dirty);
 int  ps2_settings_take_dirty(void);
 

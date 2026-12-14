@@ -260,6 +260,14 @@ Native rendering (`runtime/src/rn/`) replaces the common 3D VU1 programs directl
 
 ---
 
+## Supported Launchers
+
+This port includes integration metadata and save-sync compatibility for compatible frontends/launchers:
+
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
+---
+
 ## Legal & Credits
 
 - **Base Static Recompilation Project:** [sal063/Ace-Combat-5-Static-recompilation](https://github.com/sal063/Ace-Combat-5-Static-recompilation) (Apache License 2.0).

@@ -32,6 +32,17 @@ u32 ps2_trace_pos;
 #endif
 
 static FILE *ps2_logfp;
+static FILE *ps2_logfile;
+
+void ps2_log_open_file(const char *path) {
+    if (ps2_logfile) {
+        fclose(ps2_logfile);
+        ps2_logfile = NULL;
+    }
+    if (path && *path) {
+        ps2_logfile = fopen(path, "w");
+    }
+}
 
 void ps2_log(const char *fmt, ...) {
     char line[1024];
@@ -50,6 +61,10 @@ void ps2_log(const char *fmt, ...) {
 #endif
     fwrite(line, 1, (size_t)n + 1, ps2_logfp);
     fflush(ps2_logfp);
+    if (ps2_logfile) {
+        fwrite(line, 1, (size_t)n + 1, ps2_logfile);
+        fflush(ps2_logfile);
+    }
 }
 
 u32 ps2_watch_addr, ps2_watch_last;
@@ -116,6 +131,10 @@ void ps2_fatal(const char *fmt, ...) {
         __android_log_print(ANDROID_LOG_ERROR, "AC5Recomp", "%.*s", n, line);
 #endif
         fprintf(stderr, "%s\n", line);
+        if (ps2_logfile) {
+            fprintf(ps2_logfile, "%s\n", line);
+            fflush(ps2_logfile);
+        }
     }
     ps2_dump_trace("fatal");
     exit(1);
