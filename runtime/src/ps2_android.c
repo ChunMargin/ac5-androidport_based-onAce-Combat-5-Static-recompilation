@@ -9,15 +9,24 @@
 
 #ifdef __ANDROID__
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_system.h>
+#include <jni.h>
 #include <dirent.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 static char g_internal_dir[1024];
 static char g_external_dir[1024];
+static pthread_mutex_t g_setup_lock = PTHREAD_MUTEX_INITIALIZER;
 static int  g_waiting_for_disc;
+static ps2_setup_phase g_setup_phase = PS2_SETUP_READY;
+static float g_setup_progress = 0.0f;
 static char g_setup_msg[512];
+static char g_setup_detail[512];
+static int  g_picked_iso_fd = -1;
+static char g_picked_iso_name[256];
 static atomic_int g_rescan_req;
 static atomic_int g_safe_insets[4];
 
@@ -201,10 +210,41 @@ int ps2_android_pthread_create(pthread_t *th, void *(*fn)(void *), void *arg) {
 #endif
 }
 
-void ps2_android_set_setup_state(int waiting_for_disc, const char *msg) {
-    __atomic_store_n(&g_waiting_for_disc, waiting_for_disc ? 1 : 0, __ATOMIC_RELEASE);
+void ps2_android_set_setup_phase(ps2_setup_phase phase, float progress,
+                                 const char *msg, const char *detail) {
+    pthread_mutex_lock(&g_setup_lock);
+    g_setup_phase = phase;
+    if (progress < 0.0f) progress = 0.0f;
+    if (progress > 1.0f) progress = 1.0f;
+    g_setup_progress = progress;
     if (msg) snprintf(g_setup_msg, sizeof g_setup_msg, "%s", msg);
     else g_setup_msg[0] = 0;
+    if (detail) snprintf(g_setup_detail, sizeof g_setup_detail, "%s", detail);
+    else g_setup_detail[0] = 0;
+    __atomic_store_n(&g_waiting_for_disc,
+                     phase != PS2_SETUP_READY ? 1 : 0, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&g_setup_lock);
+}
+
+void ps2_android_set_setup_state(int waiting_for_disc, const char *msg) {
+    ps2_android_set_setup_phase(
+        waiting_for_disc ? PS2_SETUP_IDLE : PS2_SETUP_READY,
+        waiting_for_disc ? 0.0f : 1.0f,
+        msg, NULL);
+}
+
+ps2_setup_phase ps2_android_setup_phase(void) {
+    pthread_mutex_lock(&g_setup_lock);
+    ps2_setup_phase p = g_setup_phase;
+    pthread_mutex_unlock(&g_setup_lock);
+    return p;
+}
+
+float ps2_android_setup_progress(void) {
+    pthread_mutex_lock(&g_setup_lock);
+    float p = g_setup_progress;
+    pthread_mutex_unlock(&g_setup_lock);
+    return p;
 }
 
 int ps2_android_waiting_for_disc(void) {
@@ -212,8 +252,151 @@ int ps2_android_waiting_for_disc(void) {
 }
 
 const char *ps2_android_setup_msg(void) {
-    return g_setup_msg;
+    static __thread char tls_msg[512];
+    pthread_mutex_lock(&g_setup_lock);
+    snprintf(tls_msg, sizeof tls_msg, "%s", g_setup_msg);
+    pthread_mutex_unlock(&g_setup_lock);
+    return tls_msg;
 }
+
+const char *ps2_android_setup_detail(void) {
+    static __thread char tls_detail[512];
+    pthread_mutex_lock(&g_setup_lock);
+    snprintf(tls_detail, sizeof tls_detail, "%s", g_setup_detail);
+    pthread_mutex_unlock(&g_setup_lock);
+    return tls_detail;
+}
+
+#ifdef __ANDROID__
+JNIEXPORT void JNICALL
+Java_com_ac5recomp_android_AC5Activity_nativeOnIsoPicked(
+    JNIEnv *env, jclass cls, jint fd, jstring jname) {
+    const char *utf = NULL;
+    (void)cls;
+    pthread_mutex_lock(&g_setup_lock);
+    if (g_picked_iso_fd >= 0 && g_picked_iso_fd != (int)fd) {
+        close(g_picked_iso_fd);
+    }
+    g_picked_iso_fd = (int)fd;
+    if (jname) {
+        utf = (*env)->GetStringUTFChars(env, jname, NULL);
+    }
+    snprintf(g_picked_iso_name, sizeof g_picked_iso_name, "%s",
+             (utf && *utf) ? utf : "ac5.iso");
+    if (utf) {
+        (*env)->ReleaseStringUTFChars(env, jname, utf);
+    }
+    pthread_mutex_unlock(&g_setup_lock);
+}
+
+static jclass get_activity_class(JNIEnv **out_env, jobject *out_act) {
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    jobject act = (jobject)SDL_GetAndroidActivity();
+    if (!env || !act) return NULL;
+    jclass cls = (*env)->GetObjectClass(env, act);
+    if ((*env)->ExceptionCheck(env) || !cls) {
+        (*env)->ExceptionClear(env);
+        (*env)->DeleteLocalRef(env, act);
+        return NULL;
+    }
+    *out_env = env;
+    *out_act = act;
+    return cls;
+}
+
+void ps2_android_open_iso_picker(void) {
+    JNIEnv *env = NULL;
+    jobject act = NULL;
+    jclass cls = get_activity_class(&env, &act);
+    if (!cls) return;
+    jmethodID mid = (*env)->GetStaticMethodID(env, cls, "openIsoPicker", "()V");
+    if ((*env)->ExceptionCheck(env) || !mid) {
+        (*env)->ExceptionClear(env);
+    } else {
+        (*env)->CallStaticVoidMethod(env, cls, mid);
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    }
+    (*env)->DeleteLocalRef(env, cls);
+    (*env)->DeleteLocalRef(env, act);
+}
+
+int ps2_android_open_saved_iso_fd(char *name_out, size_t cap) {
+    JNIEnv *env = NULL;
+    jobject act = NULL;
+    jclass cls = get_activity_class(&env, &act);
+    int fd = -1;
+    if (!cls) return -1;
+    jmethodID mid_fd = (*env)->GetStaticMethodID(env, cls, "openSavedIsoFd", "()I");
+    if ((*env)->ExceptionCheck(env) || !mid_fd) {
+        (*env)->ExceptionClear(env);
+    } else {
+        fd = (int)(*env)->CallStaticIntMethod(env, cls, mid_fd);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+            fd = -1;
+        }
+    }
+    if (fd >= 0 && name_out && cap > 0) {
+        snprintf(name_out, cap, "ac5.iso");
+        jmethodID mid_nm = (*env)->GetStaticMethodID(
+            env, cls, "getSavedIsoName", "()Ljava/lang/String;");
+        if (!(*env)->ExceptionCheck(env) && mid_nm) {
+            jstring jnm = (jstring)(*env)->CallStaticObjectMethod(env, cls, mid_nm);
+            if (!(*env)->ExceptionCheck(env) && jnm) {
+                const char *utf = (*env)->GetStringUTFChars(env, jnm, NULL);
+                if (utf && *utf) snprintf(name_out, cap, "%s", utf);
+                if (utf) (*env)->ReleaseStringUTFChars(env, jnm, utf);
+                (*env)->DeleteLocalRef(env, jnm);
+            } else {
+                (*env)->ExceptionClear(env);
+            }
+        } else {
+            (*env)->ExceptionClear(env);
+        }
+    }
+    (*env)->DeleteLocalRef(env, cls);
+    (*env)->DeleteLocalRef(env, act);
+    return fd;
+}
+
+void ps2_android_clear_saved_iso(void) {
+    JNIEnv *env = NULL;
+    jobject act = NULL;
+    jclass cls = get_activity_class(&env, &act);
+    if (!cls) return;
+    jmethodID mid = (*env)->GetStaticMethodID(env, cls, "clearSavedIso", "()V");
+    if ((*env)->ExceptionCheck(env) || !mid) {
+        (*env)->ExceptionClear(env);
+    } else {
+        (*env)->CallStaticVoidMethod(env, cls, mid);
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    }
+    (*env)->DeleteLocalRef(env, cls);
+    (*env)->DeleteLocalRef(env, act);
+}
+
+int ps2_android_take_picked_iso_fd(char *name_out, size_t cap) {
+    pthread_mutex_lock(&g_setup_lock);
+    int fd = g_picked_iso_fd;
+    g_picked_iso_fd = -1;
+    if (fd >= 0 && name_out && cap > 0) {
+        snprintf(name_out, cap, "%s", g_picked_iso_name);
+    }
+    pthread_mutex_unlock(&g_setup_lock);
+    return fd;
+}
+#else
+void ps2_android_open_iso_picker(void) {}
+int ps2_android_open_saved_iso_fd(char *name_out, size_t cap) {
+    if (name_out && cap > 0) name_out[0] = 0;
+    return -1;
+}
+void ps2_android_clear_saved_iso(void) {}
+int ps2_android_take_picked_iso_fd(char *name_out, size_t cap) {
+    if (name_out && cap > 0) name_out[0] = 0;
+    return -1;
+}
+#endif
 
 void ps2_android_request_rescan(void) {
     atomic_store(&g_rescan_req, 1);

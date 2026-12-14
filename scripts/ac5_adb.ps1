@@ -19,6 +19,7 @@ param(
     [switch]$NoPhases,
     [switch]$Release,
     [switch]$Stub,
+    [switch]$Static,
     [switch]$Launch
 )
 
@@ -246,6 +247,7 @@ if ($Action -eq "build-deploy") {
     $gradleTask = if ($Release) { "assembleRelease" } else { "assembleDebug" }
     $gradleArgs = @($gradleTask)
     if ($Stub) { $gradleArgs += "-Pps2AndroidStub=ON" }
+    if ($Static) { $gradleArgs += "-Pps2Cleanroom=OFF" }
 
     Write-Host "Building $gradleTask (JAVA_HOME=$($env:JAVA_HOME))..."
     Push-Location $androidDir

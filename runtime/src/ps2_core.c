@@ -1,5 +1,8 @@
 #include "ps2_runtime.h"
 #include "ps2_perf.h"
+#ifdef PS2_CLEANROOM
+#include "ps2_cleanroom.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -174,6 +177,13 @@ static ps2_fn *ps2_fn_index;
 static u32 ps2_text_lo, ps2_text_hi;
 
 void ps2_build_dispatch(void) {
+#ifdef PS2_CLEANROOM
+    ps2_cleanroom_init_tables();
+    ps2_text_lo = 0x00100000u;
+    ps2_text_hi = 0x00100000u;
+    ps2_log("dispatch: clean-room mode (dynamic ELF/R5900 engine)");
+    return;
+#else
     unsigned i;
     u32 lo = 0xFFFFFFFFu, hi = 0;
     for (i = 0; i < ps2_func_count; i++) {
@@ -191,30 +201,49 @@ void ps2_build_dispatch(void) {
     ps2_log("dispatch: %u functions, index %08X..%08X (%u slots)",
             ps2_func_count, ps2_text_lo, ps2_text_hi,
             (ps2_text_hi - ps2_text_lo) / 4);
+#endif
 }
 
 ps2_fn ps2_dispatch_lookup(u32 addr) {
+#ifdef PS2_CLEANROOM
+    return ps2_cleanroom_lookup(addr);
+#else
     u32 off = addr - ps2_text_lo;
     if ((addr & 3u) || off >= (ps2_text_hi - ps2_text_lo)) return NULL;
     return ps2_fn_index[off >> 2];
+#endif
 }
 
 int ps2_dispatch_redirect(u32 addr, ps2_fn fn) {
+#ifdef PS2_CLEANROOM
+    (void)addr;
+    (void)fn;
+    return -1;
+#else
     u32 off = addr - ps2_text_lo;
     if ((addr & 3u) || off >= (ps2_text_hi - ps2_text_lo)) return -1;
     ps2_fn_index[off >> 2] = fn;
     return 0;
+#endif
 }
 
 int ps2_fn_known(u32 addr) {
+#ifdef PS2_CLEANROOM
+    return ps2_cleanroom_fn_known(addr);
+#else
     u32 off = addr - ps2_text_lo;
     if (off >= (ps2_text_hi - ps2_text_lo)) return 0;
     return ps2_fn_index[off >> 2] != NULL;
+#endif
 }
 
 void ps2_text_bounds(u32 *lo, u32 *hi) {
+#ifdef PS2_CLEANROOM
+    ps2_cleanroom_text_bounds(lo, hi);
+#else
     if (lo) *lo = ps2_text_lo;
     if (hi) *hi = ps2_text_hi;
+#endif
 }
 
 #define UNKNOWN_SEEN_MAX 128
@@ -263,6 +292,9 @@ void ps2_unknown_report(void) {
 }
 
 void ps2_dispatch(ps2_ctx *ctx, u32 addr) {
+#ifdef PS2_CLEANROOM
+    ps2_cleanroom_dispatch(ctx, addr);
+#else
     u32 off = addr - ps2_text_lo;
     if (PS2_LIKELY(off < (ps2_text_hi - ps2_text_lo))) {
         ps2_fn f = ps2_fn_index[off >> 2];
@@ -276,12 +308,16 @@ void ps2_dispatch(ps2_ctx *ctx, u32 addr) {
         }
     }
     ps2_unknown_target(ctx, addr);
+#endif
 }
 
 #if defined(__clang__)
 _Thread_local u32 ps2_dispatch_target;
 
 void ps2_dispatch_via(ps2_ctx *ctx) {
+#ifdef PS2_CLEANROOM
+    ps2_cleanroom_dispatch(ctx, ps2_dispatch_target);
+#else
     u32 addr = ps2_dispatch_target, off = addr - ps2_text_lo;
     if (PS2_LIKELY(off < (ps2_text_hi - ps2_text_lo))) {
         ps2_fn f = ps2_fn_index[off >> 2];
@@ -290,6 +326,7 @@ void ps2_dispatch_via(ps2_ctx *ctx) {
         }
     }
     ps2_unknown_target(ctx, addr);
+#endif
 }
 #endif
 

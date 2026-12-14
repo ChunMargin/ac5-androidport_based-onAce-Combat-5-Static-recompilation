@@ -3,6 +3,8 @@ plugins {
 }
 
 val stubProp = (project.findProperty("ps2AndroidStub")?.toString() ?: "OFF")
+val cleanroomProp = (project.findProperty("ps2Cleanroom")?.toString()
+    ?: if (stubProp.equals("ON", ignoreCase = true)) "OFF" else "ON")
 
 android {
     namespace = "com.ac5recomp.android"
@@ -26,7 +28,8 @@ android {
                     "-DANDROID_STL=c++_shared",
                     "-DPS2_ANDROID_ASSETS_DIR=${projectDir}/src/main/assets",
                     "-DPS2_SDL3_DIR=${rootDir}/../third_party/SDL3",
-                    "-DPS2_ANDROID_STUB=$stubProp"
+                    "-DPS2_ANDROID_STUB=$stubProp",
+                    "-DPS2_CLEANROOM=$cleanroomProp"
                 )
             }
         }

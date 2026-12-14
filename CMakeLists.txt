@@ -16,6 +16,7 @@ set(CMAKE_CXX_FLAGS_RELEASE "-O2")
 
 option(PS2_DIAG "compile the entry histogram and the guest-store watch in" OFF)
 option(PS2_ANDROID_STUB "Build Android smoke-test stub when generated/ is absent" OFF)
+option(PS2_CLEANROOM "Build clean-room binary processor (no generated/ or bundled ps2_image.bin)" OFF)
 
 if(ANDROID)
   option(PS2_HOOK_ENTRIES "patchable entry sleds in generated code, for mod hooks" OFF)
@@ -35,7 +36,12 @@ set(PS2_GENERATED_DIR "generated" CACHE STRING
     "recompiler output directory, relative to the source tree")
 set(GEN_DIR "${CMAKE_SOURCE_DIR}/${PS2_GENERATED_DIR}")
 
-if(EXISTS "${GEN_DIR}/ps2_func_table.c")
+if(PS2_CLEANROOM)
+  message(STATUS "PS2_CLEANROOM=ON: building clean-room runtime (no generated/ or bundled ps2_image.bin)")
+  set(GENERATED_SOURCES
+      runtime/src/ps2_cleanroom.c
+      runtime/src/ps2_r5900_interp.c)
+elseif(EXISTS "${GEN_DIR}/ps2_func_table.c")
   file(GLOB GENERATED_SOURCES CONFIGURE_DEPENDS "${GEN_DIR}/ps2_code_*.c")
   list(APPEND GENERATED_SOURCES
        "${GEN_DIR}/ps2_func_table.c"
@@ -128,12 +134,17 @@ set(IMGUI_SOURCES
 set_source_files_properties(${IMGUI_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
 list(APPEND RUNTIME_SOURCES ${IMGUI_SOURCES})
 
-set(GEN_COMPILE_OPTIONS "${GEN_OPT}" "-DPS2_GENERATED_CODE=1")
-if(PS2_HOOK_ENTRIES)
-  list(APPEND GEN_COMPILE_OPTIONS "-fpatchable-function-entry=8")
+if(PS2_CLEANROOM)
+  set_source_files_properties(runtime/src/ps2_cleanroom.c PROPERTIES COMPILE_OPTIONS "-O2")
+  set_source_files_properties(runtime/src/ps2_r5900_interp.c PROPERTIES COMPILE_OPTIONS "-O3")
+else()
+  set(GEN_COMPILE_OPTIONS "${GEN_OPT}" "-DPS2_GENERATED_CODE=1")
+  if(PS2_HOOK_ENTRIES)
+    list(APPEND GEN_COMPILE_OPTIONS "-fpatchable-function-entry=8")
+  endif()
+  set_source_files_properties(${GENERATED_SOURCES} PROPERTIES
+                              COMPILE_OPTIONS "${GEN_COMPILE_OPTIONS}")
 endif()
-set_source_files_properties(${GENERATED_SOURCES} PROPERTIES
-                            COMPILE_OPTIONS "${GEN_COMPILE_OPTIONS}")
 
 set(HOT_SOURCES runtime/src/ps2_vu.c runtime/src/ps2_gs.c runtime/src/ps2_hw.c)
 set_source_files_properties(${HOT_SOURCES} PROPERTIES COMPILE_OPTIONS "-O3")
@@ -159,6 +170,9 @@ if(ANDROID)
   target_link_libraries(main PRIVATE SDL3::SDL3 vulkan log android c++_shared
                                      Threads::Threads m ${CMAKE_DL_LIBS} lua54)
   target_compile_definitions(main PRIVATE VK_USE_PLATFORM_ANDROID_KHR=1 _GNU_SOURCE=1)
+  if(PS2_CLEANROOM)
+    target_compile_definitions(main PRIVATE PS2_CLEANROOM=1)
+  endif()
   if(PS2_DIAG)
     target_compile_definitions(main PRIVATE PS2_DIAG=1)
   endif()
@@ -178,6 +192,9 @@ else()
                                     ${SDL3_LIBRARIES} Vulkan::Vulkan lua54)
   target_link_options(ac5 PRIVATE -static-libstdc++ -static-libgcc)
 
+  if(PS2_CLEANROOM)
+    target_compile_definitions(ac5 PRIVATE PS2_CLEANROOM=1)
+  endif()
   if(PS2_DIAG)
     target_compile_definitions(ac5 PRIVATE PS2_DIAG=1)
   endif()
@@ -288,7 +305,13 @@ add_custom_target(shaders ALL DEPENDS ${SPV_FILES})
 
 if(ANDROID)
   add_dependencies(main shaders)
-  if(DEFINED PS2_ANDROID_ASSETS_DIR AND EXISTS "${GEN_DIR}/ps2_image.bin")
+  if(PS2_CLEANROOM AND DEFINED PS2_ANDROID_ASSETS_DIR)
+    file(REMOVE "${PS2_ANDROID_ASSETS_DIR}/ps2_image.bin")
+    add_custom_target(clean_stale_ps2_image
+      COMMAND ${CMAKE_COMMAND} -E remove -f "${PS2_ANDROID_ASSETS_DIR}/ps2_image.bin"
+      COMMENT "Removing stale ps2_image.bin for clean-room APK")
+    add_dependencies(main clean_stale_ps2_image)
+  elseif(NOT PS2_CLEANROOM AND DEFINED PS2_ANDROID_ASSETS_DIR AND EXISTS "${GEN_DIR}/ps2_image.bin")
     add_custom_command(
       OUTPUT "${PS2_ANDROID_ASSETS_DIR}/ps2_image.bin"
       COMMAND ${CMAKE_COMMAND} -E make_directory "${PS2_ANDROID_ASSETS_DIR}"
