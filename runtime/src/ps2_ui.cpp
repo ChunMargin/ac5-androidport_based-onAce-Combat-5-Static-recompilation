@@ -636,27 +636,57 @@ void draw_setup_overlay(const ps2_ui_viewport &vp) {
     float safe_h = std::max(200.0f * dpi, vp.h - vp.safe_t - vp.safe_b);
 
     ImVec2 size(std::fmin(safe_w * 0.92f, 700.0f * dpi),
-                std::fmin(safe_h * 0.86f, 400.0f * dpi));
+                std::fmin(safe_h * 0.88f, 440.0f * dpi));
     ImGui::SetNextWindowSize(size, ImGuiCond_Always);
     ImGui::SetNextWindowPos(ImVec2(safe_x0 + safe_w * 0.5f, safe_y0 + safe_h * 0.5f),
                             ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     const ImGuiWindowFlags f = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize
                              | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
-    if (ImGui::Begin("Ace Combat 5 - Android Port", nullptr, f)) {
+#ifdef PS2_CLEANROOM
+    const char *win_title = "Ace Combat 5 - Clean-Room Android Port";
+#else
+    const char *win_title = "Ace Combat 5 - Android Port";
+#endif
+    if (ImGui::Begin(win_title, nullptr, f)) {
+        ps2_setup_phase phase = ps2_android_setup_phase();
         const char *msg = ps2_android_setup_msg();
+        const char *detail = ps2_android_setup_detail();
+
         if (msg && *msg) {
-            ImGui::TextColored(WARN, "%s", msg);
+            ImVec4 col = WARN;
+            if (phase == PS2_SETUP_PROCESSING) col = ACCENT;
+            else if (phase == PS2_SETUP_ERROR) col = ImVec4(1.0f, 0.42f, 0.38f, 1.0f);
+            ImGui::TextColored(col, "%s", msg);
             ImGui::Spacing();
         }
+
+        if (phase == PS2_SETUP_PROCESSING) {
+            float prog = ps2_android_setup_progress();
+            float bar_h = std::max(24.0f * dpi, ImGui::GetFrameHeight() * 1.1f);
+            ImGui::ProgressBar(prog, ImVec2(-FLT_MIN, bar_h));
+            if (detail && *detail) {
+                ImGui::Spacing();
+                ImGui::TextWrapped("%s", detail);
+            }
+            ImGui::Spacing();
+            ImGui::BeginDisabled(true);
+        }
+
         ImGui::SeparatorText("Game Files");
-        ImGui::TextWrapped("App storage folder: %s", ps2_android_external_dir());
-        ImGui::BulletText("Copy Ace Combat 5 (SLUS-20851) US ISO as 'ac5.iso' into that folder.");
-        ImGui::BulletText("Or place extracted disc files in '<folder>/disc/SYSTEM.CNF'.");
+        ImGui::TextWrapped("Clean-room build: zero copyrighted game binaries or assets are bundled in this APK.");
+        ImGui::TextWrapped("Import your NTSC-U Ace Combat 5 (SLUS-20851) ISO, or place 'ac5.iso' in: %s",
+                           ps2_android_external_dir());
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::Spacing();
+
         float btn_h = std::max(ImGui::GetFrameHeight() * 1.6f, 38.0f * dpi);
         float avail = ImGui::GetContentRegionAvail().x;
+        float spacing = ImGui::GetStyle().ItemSpacing.x;
+        if (ImGui::Button("Import ISO", ImVec2(-FLT_MIN, btn_h))) {
+            ps2_android_open_iso_picker();
+        }
+        ImGui::Spacing();
         if (vp.dp_w < 460.0f) {
             if (ImGui::Button("Re-scan Storage", ImVec2(-FLT_MIN, btn_h))) {
                 ps2_android_request_rescan();
@@ -665,7 +695,7 @@ void draw_setup_overlay(const ps2_ui_viewport &vp) {
                 ps2_ui_set_visible(1);
             }
         } else {
-            float bw = std::min((avail - ImGui::GetStyle().ItemSpacing.x) * 0.5f, 220.0f * s);
+            float bw = std::min((avail - spacing) * 0.5f, 240.0f * s);
             if (ImGui::Button("Re-scan Storage", ImVec2(bw, btn_h))) {
                 ps2_android_request_rescan();
             }
@@ -673,6 +703,10 @@ void draw_setup_overlay(const ps2_ui_viewport &vp) {
             if (ImGui::Button("Open Settings", ImVec2(bw, btn_h))) {
                 ps2_ui_set_visible(1);
             }
+        }
+
+        if (phase == PS2_SETUP_PROCESSING) {
+            ImGui::EndDisabled();
         }
     }
     ImGui::End();

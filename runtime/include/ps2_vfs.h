@@ -14,6 +14,8 @@ void ps2_vfs_claim(const char *path, const char *host, u64 size,
                    int priority, const char *owner);
 
 int  ps2_vfs_open(const char *disc_path);
+int  ps2_vfs_open_fd(int fd, const char *label);
+void ps2_vfs_close(void);
 int  ps2_vfs_ready(void);
 
 const ps2_disc_file *ps2_vfs_find(const char *name);

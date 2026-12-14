@@ -10,6 +10,9 @@
 #include "ps2_modapi.h"
 #include "ps2_vfs.h"
 #include "rn.h"
+#ifdef PS2_CLEANROOM
+#include "ps2_cleanroom.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -70,6 +73,11 @@ const u8 *ps2_gs_framebuffer(u32 *w, u32 *h, u32 *stride);
 static const char *image_path = "ps2_image.bin";
 
 static int load_image(const char *dir) {
+#ifdef PS2_CLEANROOM
+    (void)dir;
+    ps2_log("image: clean-room mode (ELF will be extracted from user ISO)");
+    return 0;
+#else
     char path[1024];
     FILE *fp;
     long n;
@@ -135,6 +143,7 @@ static int load_image(const char *dir) {
     fclose(fp);
     ps2_log("image: %ld bytes loaded at %08X", n, ps2_image_base);
     return 0;
+#endif
 }
 
 static void dump_framebuffer(const char *path) {
@@ -497,8 +506,13 @@ static void *android_guest_main(void *arg) {
         pthread_detach(wd);
     }
 
-    ps2_log("entering recompiled guest at %08X", ps2_entry_point);
-    ps2_dispatch(&ps2_cpu, ps2_entry_point);
+#ifdef PS2_CLEANROOM
+    u32 entry = ps2_cleanroom_entry_point();
+#else
+    u32 entry = ps2_entry_point;
+#endif
+    ps2_log("entering guest at %08X", entry);
+    ps2_dispatch(&ps2_cpu, entry);
     watchdog_armed = 0;
     ps2_log("guest entry returned after %.2fs",
             (double)(clock() - t0) / CLOCKS_PER_SEC);
@@ -514,6 +528,116 @@ static void *android_guest_main(void *arg) {
     return NULL;
 }
 
+#ifdef PS2_CLEANROOM
+static void cleanroom_progress_cb(float progress, const char *detail, void *user) {
+    (void)user;
+    ps2_android_set_setup_phase(PS2_SETUP_PROCESSING, progress,
+                                "Preparing Ace Combat 5 from your ISO...", detail);
+}
+
+static int cleanroom_try_boot(android_guest_args *ga, char *err_buf, size_t err_cap) {
+    if (ps2_cleanroom_process_disc(ps2_android_internal_dir(),
+                                     cleanroom_progress_cb, NULL,
+                                     err_buf, err_cap) != 0) {
+        return -1;
+    }
+    ps2_mod_start();
+    ps2_android_set_setup_phase(PS2_SETUP_READY, 1.0f, NULL, NULL);
+    pthread_t ee_th;
+    if (ps2_android_pthread_create(&ee_th, android_guest_main, ga) == 0)
+        pthread_detach(ee_th);
+    return 0;
+}
+
+static void *android_cleanroom_boot_main(void *arg) {
+    android_guest_args *ga = (android_guest_args *)arg;
+    char disc_buf[1024];
+    char iso_name[256];
+    char err_buf[512];
+
+    /* 1. Try persisted SAF ISO URI or fallback folder scan automatically */
+    int saved_fd = ps2_android_open_saved_iso_fd(iso_name, sizeof iso_name);
+    if (saved_fd >= 0) {
+        ps2_android_set_setup_phase(PS2_SETUP_PROCESSING, 0.02f,
+                                    "Preparing Ace Combat 5 from your ISO...",
+                                    iso_name);
+        if (ps2_vfs_open_fd(saved_fd, iso_name) == 0
+            && cleanroom_try_boot(ga, err_buf, sizeof err_buf) == 0) {
+            return NULL;
+        }
+        ps2_vfs_close();
+        ps2_android_clear_saved_iso();
+        ps2_android_set_setup_phase(PS2_SETUP_ERROR, 0.0f, err_buf, NULL);
+    } else if (ps2_android_find_disc(disc_buf, sizeof disc_buf)) {
+        ps2_android_set_setup_phase(PS2_SETUP_PROCESSING, 0.02f,
+                                    "Preparing Ace Combat 5 from your ISO...",
+                                    disc_buf);
+        if (ps2_vfs_open(disc_buf) == 0) {
+            ps2_android_save_disc_path(disc_buf);
+            if (cleanroom_try_boot(ga, err_buf, sizeof err_buf) == 0) {
+                return NULL;
+            }
+            ps2_vfs_close();
+            ps2_android_set_setup_phase(PS2_SETUP_ERROR, 0.0f, err_buf, NULL);
+        } else {
+            ps2_vfs_close();
+            ps2_android_set_setup_phase(
+                PS2_SETUP_ERROR, 0.0f,
+                "Found a disc path but failed to read ISO9660 filesystem.", NULL);
+        }
+    }
+
+    /* 2. Wait for user SAF ISO import or storage rescan */
+    while (!ps2_exit_pending() && !ps2_vk_closed()) {
+        int picked_fd = ps2_android_take_picked_iso_fd(iso_name, sizeof iso_name);
+        if (picked_fd >= 0) {
+            ps2_android_set_setup_phase(PS2_SETUP_PROCESSING, 0.02f,
+                                        "Preparing Ace Combat 5 from your ISO...",
+                                        iso_name);
+            ps2_vfs_close();
+            if (ps2_vfs_open_fd(picked_fd, iso_name) == 0) {
+                if (cleanroom_try_boot(ga, err_buf, sizeof err_buf) == 0) {
+                    return NULL;
+                }
+                ps2_vfs_close();
+                ps2_android_clear_saved_iso();
+                ps2_android_set_setup_phase(PS2_SETUP_ERROR, 0.0f, err_buf, NULL);
+            } else {
+                ps2_vfs_close();
+                ps2_android_clear_saved_iso();
+                ps2_android_set_setup_phase(
+                    PS2_SETUP_ERROR, 0.0f,
+                    "Selected file is not a valid PS2 ISO9660 image.", NULL);
+            }
+        }
+
+        if (ps2_android_take_rescan()) {
+            if (ps2_android_find_disc(disc_buf, sizeof disc_buf)
+                && ps2_vfs_open(disc_buf) == 0) {
+                ps2_android_save_disc_path(disc_buf);
+                ps2_android_set_setup_phase(PS2_SETUP_PROCESSING, 0.02f,
+                                            "Preparing Ace Combat 5 from your ISO...",
+                                            disc_buf);
+                if (cleanroom_try_boot(ga, err_buf, sizeof err_buf) == 0) {
+                    return NULL;
+                }
+                ps2_vfs_close();
+                ps2_android_set_setup_phase(PS2_SETUP_ERROR, 0.0f, err_buf, NULL);
+            } else {
+                ps2_vfs_close();
+                ps2_android_set_setup_phase(
+                    PS2_SETUP_ERROR, 0.0f,
+                    "No Ace Combat 5 (SLUS-20851) ISO or extracted disc found in storage.",
+                    NULL);
+            }
+        }
+        usleep(80000);
+    }
+    return NULL;
+}
+#endif
+
+#ifndef PS2_CLEANROOM
 static void *android_disc_wait_main(void *arg) {
     android_guest_args *ga = (android_guest_args *)arg;
     char disc_buf[1024];
@@ -536,6 +660,7 @@ static void *android_disc_wait_main(void *arg) {
     }
     return NULL;
 }
+#endif
 #endif
 
 int main(int argc, char **argv) {
@@ -561,6 +686,7 @@ int main(int argc, char **argv) {
     long cap_at = -1;
     const char *ipu_test_file = NULL;
     int ipu_test_frames = 0;
+    int want_cleanroom_test = 0;
     unsigned frames = 0, max_frames = 0;
     double budget = 10.0;
     clock_t t0;
@@ -587,6 +713,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--hle-test")) want_hle_test = 1;
         else if (!strcmp(argv[i], "--vif-test")) want_vif_test = 1;
         else if (!strcmp(argv[i], "--vu-test")) want_vu_test = 1;
+        else if (!strcmp(argv[i], "--cleanroom-selftest")) want_cleanroom_test = 1;
         else if (!strcmp(argv[i], "--ipu-test") && i + 1 < argc)
             ipu_test_file = argv[++i];
         else if (!strcmp(argv[i], "--ipu-frames") && i + 1 < argc)
@@ -725,6 +852,11 @@ int main(int argc, char **argv) {
     }
     if (want_vif_test) return ps2_vif_selftest();
     if (want_vu_test) return ps2_vu_selftest();
+#ifdef PS2_CLEANROOM
+    if (want_cleanroom_test) return ps2_cleanroom_selftest();
+#else
+    (void)want_cleanroom_test;
+#endif
     ps2_ipu_init();
     ps2_sif_init();
     ps2_sif_hle_init();
@@ -755,6 +887,39 @@ int main(int argc, char **argv) {
 #ifdef __ANDROID__
     {
         static android_guest_args ga;
+#ifdef PS2_CLEANROOM
+        (void)disc;
+        rn_init();
+        rn_dump_init();
+        rn_vp_init();
+        rn_intent_init();
+        rn_fixes_init();
+        ps2_settings_load();
+        ps2_video_hidden(want_hidden);
+        if (ps2_video_init_inline("Ace Combat 5 - Clean-Room Port", 640, 448) != 0) {
+            ps2_log("android: ps2_video_init_inline failed");
+            return 1;
+        }
+        video_active = 1;
+        ps2_audio_start();
+
+        ga.max_frames = max_frames;
+        ga.budget = budget;
+        ps2_android_set_setup_phase(
+            PS2_SETUP_IDLE, 0.0f,
+            "Select your Ace Combat 5 (SLUS-20851) US ISO to begin.",
+            NULL);
+        {
+            pthread_t boot_th;
+            if (ps2_android_pthread_create(&boot_th, android_cleanroom_boot_main, &ga) == 0)
+                pthread_detach(boot_th);
+        }
+        ps2_video_run_inline();
+        ps2_request_exit();
+        ps2_gfxq_shutdown();
+        ps2_audio_stop();
+        return 0;
+#else
         int disc_ok = (disc && ps2_vfs_open(disc) == 0);
         if (disc_ok) {
             ps2_android_save_disc_path(disc);
@@ -796,10 +961,18 @@ int main(int argc, char **argv) {
         ps2_gfxq_shutdown();
         ps2_audio_stop();
         return 0;
+#endif
     }
 #endif
     if (disc && ps2_vfs_open(disc) != 0)
         ps2_log("warning: no disc at '%s'; CDVD requests will fail", disc);
+#ifdef PS2_CLEANROOM
+    {
+        char cr_err[512];
+        if (ps2_cleanroom_process_disc(dir, NULL, NULL, cr_err, sizeof cr_err) != 0)
+            ps2_fatal("cleanroom: %s", cr_err);
+    }
+#endif
     ps2_mod_start();
     rn_init();
     rn_dump_init();
@@ -838,8 +1011,16 @@ int main(int argc, char **argv) {
     }
 
     t0 = clock();
+#ifdef PS2_CLEANROOM
+    {
+        u32 entry = ps2_cleanroom_entry_point();
+        ps2_log("entering clean-room guest at %08X", entry);
+        ps2_dispatch(&ps2_cpu, entry);
+    }
+#else
     ps2_log("entering recompiled guest at %08X", ps2_entry_point);
     ps2_dispatch(&ps2_cpu, ps2_entry_point);
+#endif
     watchdog_armed = 0;
     ps2_log("guest entry returned after %.2fs",
             (double)(clock() - t0) / CLOCKS_PER_SEC);

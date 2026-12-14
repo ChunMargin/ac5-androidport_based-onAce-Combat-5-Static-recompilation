@@ -57,6 +57,16 @@ const char *mode_name(ps2_ui_mode m) {
     }
 }
 
+const char *setup_phase_name(ps2_setup_phase p) {
+    switch (p) {
+    case PS2_SETUP_READY:      return "ready";
+    case PS2_SETUP_IDLE:       return "idle";
+    case PS2_SETUP_PROCESSING: return "processing";
+    case PS2_SETUP_ERROR:      return "error";
+    default:                   return "unknown";
+    }
+}
+
 const char *bp_name(int bp) {
     switch (bp) {
     case PS2_UI_BP_TABLET:            return "tablet";
@@ -135,7 +145,8 @@ void write_status_json(char *out, int cap, bool include_dump) {
         }
     };
 
-    app("{\"ok\":true,\"pid\":%d,\"ui_mode\":\"%s\",\"tab\":%d,\"waiting_for_disc\":%s,"
+    app("{\"ok\":true,\"pid\":%d,\"cleanroom\":%s,\"setup_phase\":\"%s\",\"setup_progress\":%.2f,"
+        "\"ui_mode\":\"%s\",\"tab\":%d,\"waiting_for_disc\":%s,"
         "\"vblank_fields\":%llu,\"host_fps\":%.1f,\"internal_scale\":%u,"
         "\"guest_w\":%u,\"guest_h\":%u,\"aspect\":%d,\"widescreen\":%s,"
         "\"touch_enabled\":%s,\"touch_visible\":%s,\"touch_opacity\":%.3f,"
@@ -145,6 +156,13 @@ void write_status_json(char *out, int cap, bool include_dump) {
         "\"dp_w\":%.1f,\"dp_h\":%.1f,\"safe_l\":%.1f,\"safe_t\":%.1f,"
         "\"safe_r\":%.1f,\"safe_b\":%.1f,\"breakpoint\":\"%s\",\"simulated\":%s,\"label\":\"",
         (int)getpid(),
+#ifdef PS2_CLEANROOM
+        "true",
+#else
+        "false",
+#endif
+        setup_phase_name(ps2_android_setup_phase()),
+        (double)ps2_android_setup_progress(),
         mode_name(ps2_ui_get_mode()),
         ps2_ui_mobile_get_tab(),
         ps2_android_waiting_for_disc() ? "true" : "false",

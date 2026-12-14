@@ -1419,6 +1419,137 @@ static void resolve_claims(void) {
     free(deferred);
 }
 
+void ps2_vfs_close(void) {
+    pthread_mutex_lock(&vfs_lock);
+    if (image_fp) {
+        fclose(image_fp);
+        image_fp = NULL;
+    }
+#ifndef _WIN32
+    image_fd = -1;
+    free(vfs_cache_buf);
+    vfs_cache_buf = NULL;
+    for (u32 i = 0; i < VFS_CACHE_BLKS; i++) {
+        vfs_cache_tag[i] = ~(u64)0;
+        vfs_cache_len[i] = 0;
+    }
+#endif
+    for (unsigned i = 0; i < VFS_HANDLES; i++) {
+        if (handles[i].fp) {
+            fclose(handles[i].fp);
+            handles[i].fp = NULL;
+            handles[i].path = NULL;
+            handles[i].tick = 0;
+        }
+    }
+    if (nodes) {
+        for (u32 i = 0; i < nnodes; i++) {
+            if (!nodes[i]) continue;
+            if (nodes[i]->src == SRC_TREE) free(nodes[i]->host);
+            if (nodes[i]->src == SRC_MEMORY) free(nodes[i]->mem);
+            free(nodes[i]);
+        }
+        free(nodes);
+        nodes = NULL;
+    }
+    nnodes = 0;
+    cnodes = 0;
+    free(slots);
+    slots = NULL;
+    nslots = 0;
+    if (pac) {
+        for (u32 i = 0; i < pac_count; i++) {
+            free(pac[i].offs);
+            free(pac[i].over);
+        }
+        free(pac);
+        pac = NULL;
+    }
+    pac_count = 0;
+    pac_nchanged = 0;
+    pac_node = NULL;
+    tbl_node = NULL;
+    if (pnames) {
+        for (u32 i = 0; i < npnames; i++) free(pnames[i].name);
+        free(pnames);
+        pnames = NULL;
+    }
+    free(pnames_sorted);
+    pnames_sorted = NULL;
+    npnames = 0;
+    free(clashes);
+    clashes = NULL;
+    nclashes = 0;
+    cclashes = 0;
+    for (u32 i = 0; i < nclaims; i++) {
+        if (!claims[i]) continue;
+        claims[i]->kind = CL_PENDING;
+        claims[i]->won = 0;
+        claims[i]->heap_delta = 0;
+        claims[i]->absent = 0;
+        claims[i]->nsizes = 0;
+        claims[i]->more_sizes = 0;
+    }
+    nconflicts = 0;
+    end_lsn = 0;
+    vfs_is_tree = 0;
+    vfs_opened = 0;
+    vfs_path[0] = 0;
+    pthread_mutex_unlock(&vfs_lock);
+}
+
+int ps2_vfs_open_fd(int fd, const char *label) {
+#ifdef _WIN32
+    (void)fd;
+    (void)label;
+    return -1;
+#else
+    u8 pvd[SECTOR];
+    u32 root_lsn, root_size;
+    if (vfs_opened) {
+        if (fd >= 0) close(fd);
+        return 0;
+    }
+    if (fd < 0) return -1;
+    image_fp = fdopen(fd, "rb");
+    if (!image_fp) {
+        close(fd);
+        ps2_log("vfs: fdopen(%d) failed", fd);
+        return -1;
+    }
+    image_fd = fd;
+    vfs_is_tree = 0;
+    snprintf(vfs_path, sizeof vfs_path, "%s",
+             (label && *label) ? label : "saf://iso");
+    if (image_sector(16, pvd) != 0 || memcmp(pvd + 1, "CD001", 5) != 0) {
+        ps2_log("vfs: '%s' (fd=%d) is not an ISO9660 image", vfs_path, fd);
+        ps2_vfs_close();
+        return -1;
+    }
+    memcpy(&root_lsn, pvd + 156 + 2, 4);
+    memcpy(&root_size, pvd + 156 + 10, 4);
+    image_scan_dir(root_lsn, root_size, "", 0);
+    if (!nnodes) {
+        ps2_log("vfs: '%s' (fd=%d) has no files", vfs_path, fd);
+        ps2_vfs_close();
+        return -1;
+    }
+    resolve_claims();
+    {
+        u32 lsn = FIRST_LSN;
+        for (u32 i = 0; i < nnodes; i++) {
+            nodes[i]->f.lsn = lsn;
+            lsn += sectors_of(nodes[i]->f.size);
+        }
+        end_lsn = lsn;
+    }
+    vfs_opened = 1;
+    ps2_log("vfs: disc fd '%s', %u files, sectors %u..%u%s", vfs_path, nnodes,
+            FIRST_LSN, end_lsn, pac_node ? "" : " (no DATA.PAC)");
+    return 0;
+#endif
+}
+
 int ps2_vfs_open(const char *path) {
     u64 size;
     int is_dir;
@@ -1441,11 +1572,7 @@ int ps2_vfs_open(const char *path) {
         if (!image_fp || image_sector(16, pvd) != 0
             || memcmp(pvd + 1, "CD001", 5) != 0) {
             ps2_log("vfs: '%s' is not an ISO9660 image", path);
-            if (image_fp) fclose(image_fp);
-            image_fp = NULL;
-#ifndef _WIN32
-            image_fd = -1;
-#endif
+            ps2_vfs_close();
             return -1;
         }
         memcpy(&root_lsn, pvd + 156 + 2, 4);
@@ -1454,6 +1581,7 @@ int ps2_vfs_open(const char *path) {
     }
     if (!nnodes) {
         ps2_log("vfs: '%s' has no files", path);
+        ps2_vfs_close();
         return -1;
     }
     resolve_claims();

@@ -4,10 +4,15 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
+import android.database.Cursor;
 import android.graphics.Insets;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
+import android.provider.OpenableColumns;
 import android.util.Log;
 import android.view.DisplayCutout;
 import android.view.View;
@@ -20,11 +25,17 @@ import org.libsdl.app.SDLActivity;
 public class AC5Activity extends SDLActivity {
     private static final String TAG = "AC5Agent";
     private static final String ACTION_AGENT_CMD = "com.ac5recomp.android.AGENT_CMD";
+    private static final int REQ_PICK_ISO = 4201;
+    private static final String PREFS_NAME = "ac5_prefs";
+    private static final String KEY_ISO_URI = "iso_uri";
+    private static final String KEY_ISO_NAME = "iso_name";
 
+    private static volatile AC5Activity sInstance;
     private BroadcastReceiver mAgentReceiver;
 
     private static native void nativeSetSafeInsets(int left, int top, int right, int bottom);
     private static native String nativeAgentCommand(String cmd);
+    private static native void nativeOnIsoPicked(int fd, String displayName);
 
     private static void safeSetSafeInsets(int left, int top, int right, int bottom) {
         try {
@@ -52,6 +63,7 @@ public class AC5Activity extends SDLActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        sInstance = this;
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -75,6 +87,9 @@ public class AC5Activity extends SDLActivity {
 
     @Override
     protected void onDestroy() {
+        if (sInstance == this) {
+            sInstance = null;
+        }
         if (mAgentReceiver != null) {
             try {
                 unregisterReceiver(mAgentReceiver);
@@ -175,6 +190,104 @@ public class AC5Activity extends SDLActivity {
                 Log.i(TAG, "AGENT_RSP: " + json);
             }, delayMs);
         }
+    }
+
+    private String queryDisplayName(Uri uri) {
+        if (uri == null) return "ac5.iso";
+        try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String name = c.getString(idx);
+                    if (name != null && !name.isEmpty()) return name;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        String last = uri.getLastPathSegment();
+        return (last != null && !last.isEmpty()) ? last : "ac5.iso";
+    }
+
+    @SuppressWarnings("deprecation")
+    public static void openIsoPicker() {
+        final AC5Activity act = sInstance;
+        if (act == null) return;
+        act.runOnUiThread(() -> {
+            try {
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                act.startActivityForResult(intent, REQ_PICK_ISO);
+            } catch (Exception e) {
+                Log.e(TAG, "openIsoPicker failed", e);
+            }
+        });
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PICK_ISO || resultCode != RESULT_OK || data == null) {
+            return;
+        }
+        Uri uri = data.getData();
+        if (uri == null) return;
+        try {
+            getContentResolver().takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (SecurityException ignored) {
+        }
+        String name = queryDisplayName(uri);
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        prefs.edit()
+             .putString(KEY_ISO_URI, uri.toString())
+             .putString(KEY_ISO_NAME, name)
+             .apply();
+        try {
+            ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(uri, "r");
+            if (pfd != null) {
+                int fd = pfd.detachFd();
+                nativeOnIsoPicked(fd, name);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Failed opening picked ISO URI: " + uri, e);
+        }
+    }
+
+    public static int openSavedIsoFd() {
+        final AC5Activity act = sInstance;
+        if (act == null) return -1;
+        SharedPreferences prefs = act.getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String uriStr = prefs.getString(KEY_ISO_URI, null);
+        if (uriStr == null || uriStr.isEmpty()) return -1;
+        try {
+            Uri uri = Uri.parse(uriStr);
+            ParcelFileDescriptor pfd = act.getContentResolver().openFileDescriptor(uri, "r");
+            if (pfd != null) {
+                return pfd.detachFd();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Failed reopening saved ISO URI: " + uriStr, e);
+        }
+        return -1;
+    }
+
+    public static String getSavedIsoName() {
+        final AC5Activity act = sInstance;
+        if (act == null) return "ac5.iso";
+        SharedPreferences prefs = act.getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String nm = prefs.getString(KEY_ISO_NAME, "ac5.iso");
+        return nm != null ? nm : "ac5.iso";
+    }
+
+    public static void clearSavedIso() {
+        final AC5Activity act = sInstance;
+        if (act == null) return;
+        SharedPreferences prefs = act.getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        prefs.edit().remove(KEY_ISO_URI).remove(KEY_ISO_NAME).apply();
     }
 
     @SuppressWarnings("deprecation")
