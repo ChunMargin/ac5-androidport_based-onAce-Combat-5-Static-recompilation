@@ -599,19 +599,8 @@ void draw_menu() {
             ImGui::EndTabBar();
         }
         ImGui::Separator();
-        ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled("F4 or Esc closes  |  F11 or Alt+Enter toggles fullscreen  |  %s",
                             ps2_settings_path());
-        float quit_w = ImGui::CalcTextSize("Quit Game").x + ImGui::GetStyle().FramePadding.x * 2.0f;
-        float avail = ImGui::GetContentRegionAvail().x;
-        if (avail > quit_w + ImGui::GetStyle().ItemSpacing.x) {
-            ImGui::SameLine(ImGui::GetCursorPosX() + avail - quit_w);
-        }
-        if (ImGui::Button("Quit Game")) {
-            SDL_Event q{};
-            q.type = SDL_EVENT_QUIT;
-            SDL_PushEvent(&q);
-        }
     }
     ImGui::End();
     if (!open) ps2_ui_set_visible(0);

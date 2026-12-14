@@ -23,14 +23,12 @@
 #ifdef _WIN32
 #include <windows.h>
 #endif
-#include <SDL3/SDL.h>
 #ifdef __ANDROID__
+#include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include "ps2_android.h"
 #include "ps2_touch.h"
 #endif
-
-void ps2_log_open_file(const char *path);
 
 extern const u32 ps2_image_base;
 extern const u32 ps2_image_size;
@@ -92,29 +90,6 @@ static int load_image(const char *dir) {
     snprintf(path, sizeof(path), "%s%s%s", dir ? dir : "",
              (dir && *dir) ? "/" : "", image_path);
     fp = fopen(path, "rb");
-#ifndef __ANDROID__
-    if (!fp) {
-        const char *bp = SDL_GetBasePath();
-        const char *appdir = getenv("APPDIR");
-        char cand[1024];
-        if (bp) {
-            snprintf(cand, sizeof cand, "%s%s", bp, image_path);
-            fp = fopen(cand, "rb");
-            if (!fp) {
-                snprintf(cand, sizeof cand, "%s../share/ac5/%s", bp, image_path);
-                fp = fopen(cand, "rb");
-            }
-        }
-        if (!fp && appdir && *appdir) {
-            snprintf(cand, sizeof cand, "%s/%s", appdir, image_path);
-            fp = fopen(cand, "rb");
-            if (!fp) {
-                snprintf(cand, sizeof cand, "%s/usr/share/ac5/%s", appdir, image_path);
-                fp = fopen(cand, "rb");
-            }
-        }
-    }
-#endif
     if (!fp) {
 #ifdef __ANDROID__
         SDL_IOStream *io = SDL_IOFromFile("ps2_image.bin", "rb");
@@ -312,11 +287,9 @@ void ps2_finish(const char *why) {
     ps2_dump_trace("run summary");
     if (video_active) {
         ps2_video_shutdown();
-        if (!getenv("RECOMPLAUNCHER") || getenv("PS2_DUMP_FINAL_FRAME"))
-            ps2_vk_screenshot("ps2_frame.ppm");
+        ps2_vk_screenshot("ps2_frame.ppm");
     } else {
-        if (!getenv("RECOMPLAUNCHER") || getenv("PS2_DUMP_FINAL_FRAME"))
-            dump_framebuffer("ps2_framebuffer.ppm");
+        dump_framebuffer("ps2_framebuffer.ppm");
     }
     ps2_cap_report();
     ps2_state_dump_if_armed();
@@ -712,7 +685,6 @@ int main(int argc, char **argv) {
     ps2_settings_defaults(&ps2_cfg);
     const char *dir = ".";
     const char *disc = NULL;
-    const char *user_data = NULL;
 #ifdef __ANDROID__
     char android_disc_buf[1024] = "";
     watchdog_seconds = 0;
@@ -742,8 +714,6 @@ int main(int argc, char **argv) {
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--data") && i + 1 < argc) dir = argv[++i];
-        else if (!strcmp(argv[i], "--user-data") && i + 1 < argc) user_data = argv[++i];
-        else if (!strncmp(argv[i], "--user-data=", 12)) user_data = argv[i] + 12;
         else if (!strcmp(argv[i], "--dump-state") && i + 1 < argc)
             ps2_state_dump_arm(argv[++i]);
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc)
@@ -752,10 +722,7 @@ int main(int argc, char **argv) {
             budget = strtod(argv[++i], NULL);
         else if (!strcmp(argv[i], "--watchdog") && i + 1 < argc)
             watchdog_seconds = (unsigned)strtoul(argv[++i], NULL, 0);
-        else if ((!strcmp(argv[i], "--disc") || !strcmp(argv[i], "--game")) && i + 1 < argc)
-            disc = argv[++i];
-        else if (!strncmp(argv[i], "--disc=", 7)) disc = argv[i] + 7;
-        else if (!strncmp(argv[i], "--game=", 7)) disc = argv[i] + 7;
+        else if (!strcmp(argv[i], "--disc") && i + 1 < argc) disc = argv[++i];
         else if (!strcmp(argv[i], "--novideo")) want_video = 0;
         else if (!strcmp(argv[i], "--hidden")) want_hidden = 1;
         else if (!strcmp(argv[i], "--selftest")) want_selftest = 1;
@@ -802,8 +769,7 @@ int main(int argc, char **argv) {
             have_stop_scene = 1;
         }
         else if (!strcmp(argv[i], "--help")) {
-            printf("usage: %s [--data DIR] [--disc ISO-or-DIR] [--game ISO-or-DIR]\n"
-                   "          [--user-data DIR]\n"
+            printf("usage: %s [--data DIR] [--disc ISO-or-DIR]\n"
                    "          [--vblanks N] [--watchdog N] [--seconds S]\n"
                    "          [--novideo] [--hidden] [--verbose] [--profile]\n"
                    "          [--autoplay] [--selftest] [--gs-test] [--hle-test] [--spu2-test]\n"
@@ -826,27 +792,6 @@ int main(int argc, char **argv) {
             return 0;
         }
     }
-
-#ifndef __ANDROID__
-    if (!user_data) user_data = getenv("RECOMPLAUNCHER_DATA");
-    if (user_data && *user_data) {
-        char sub[1200];
-        ps2_set_user_data_dir(user_data);
-        ps2_mkdir_p(user_data);
-        snprintf(sub, sizeof sub, "%s/saves", user_data);
-        ps2_mkdir_p(sub);
-        snprintf(sub, sizeof sub, "%s/mods", user_data);
-        ps2_mkdir_p(sub);
-        snprintf(sub, sizeof sub, "%s/cache", user_data);
-        ps2_mkdir_p(sub);
-        snprintf(sub, sizeof sub, "%s/logs", user_data);
-        ps2_mkdir_p(sub);
-        snprintf(sub, sizeof sub, "%s/logs/ac5.log", user_data);
-        ps2_log_open_file(sub);
-    }
-#else
-    (void)user_data;
-#endif
 
     {   const char *w = getenv("PS2_WATCH_MEM");
 #if !PS2_DIAG
@@ -1037,14 +982,7 @@ int main(int argc, char **argv) {
 #ifdef PS2_CLEANROOM
     {
         char cr_err[512];
-        char cr_cache[1024];
-        const char *cr_dir = dir;
-        const char *ud = ps2_user_data_dir();
-        if (ud && *ud) {
-            snprintf(cr_cache, sizeof cr_cache, "%s/cache", ud);
-            cr_dir = cr_cache;
-        }
-        if (ps2_cleanroom_process_disc(cr_dir, NULL, NULL, cr_err, sizeof cr_err) != 0)
+        if (ps2_cleanroom_process_disc(dir, NULL, NULL, cr_err, sizeof cr_err) != 0)
             ps2_fatal("cleanroom: %s", cr_err);
     }
 #endif
@@ -1148,8 +1086,7 @@ int main(int argc, char **argv) {
         ps2_kernel_report();
         ps2_dump_trace("end of run");
     }
-    if (!getenv("RECOMPLAUNCHER") || getenv("PS2_DUMP_FINAL_FRAME"))
-        dump_framebuffer("ps2_framebuffer.ppm");
+    dump_framebuffer("ps2_framebuffer.ppm");
     ps2_gfxq_shutdown();
     ps2_audio_stop();
     if (want_video) ps2_video_shutdown();

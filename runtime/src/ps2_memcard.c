@@ -1,7 +1,6 @@
 #include "ps2_runtime.h"
 #include "ps2_hle.h"
 #include "ps2_capture.h"
-#include "ps2_settings.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -90,13 +89,7 @@ static int load_card(int port) {
     mc_card *c=&cards[port];
     if(c->loaded) return c->failed?-5:0;
     c->loaded=1; strcpy(c->cwd,"/");
-    const char *root=getenv("PS2_SAVE_DIR");
-    char data_saves[1024];
-    if(!root||!*root) {
-        const char *ud=ps2_user_data_dir();
-        if(ud&&*ud) { snprintf(data_saves,sizeof data_saves,"%s/saves",ud); root=data_saves; }
-        else root="saves";
-    }
+    const char *root=getenv("PS2_SAVE_DIR"); if(!root||!*root) root="saves";
     if(strlen(root)>900) { c->failed=1; return -5; }
     ps2_mkdir_p(root);
     snprintf(c->file,sizeof c->file,"%s/card%d.ps2mc",root,port);

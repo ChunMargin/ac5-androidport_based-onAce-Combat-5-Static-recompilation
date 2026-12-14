@@ -768,20 +768,6 @@ static const char *shader_dir(char *buf, size_t cap) {
         snprintf(probe, sizeof probe, "%sshaders/gs.vert.spv", bp);
         f = fopen(probe, "rb");
         if (f) { fclose(f); snprintf(buf, cap, "%sshaders", bp); return buf; }
-        snprintf(probe, sizeof probe, "%s../share/ac5/shaders/gs.vert.spv", bp);
-        f = fopen(probe, "rb");
-        if (f) { fclose(f); snprintf(buf, cap, "%s../share/ac5/shaders", bp); return buf; }
-    }
-    {
-        const char *appdir = getenv("APPDIR");
-        if (appdir && *appdir) {
-            snprintf(probe, sizeof probe, "%s/shaders/gs.vert.spv", appdir);
-            f = fopen(probe, "rb");
-            if (f) { fclose(f); snprintf(buf, cap, "%s/shaders", appdir); return buf; }
-            snprintf(probe, sizeof probe, "%s/usr/share/ac5/shaders/gs.vert.spv", appdir);
-            f = fopen(probe, "rb");
-            if (f) { fclose(f); snprintf(buf, cap, "%s/usr/share/ac5/shaders", appdir); return buf; }
-        }
     }
     snprintf(buf, cap, "shaders");
     return buf;
@@ -1142,15 +1128,9 @@ static VkPipeline get_pipeline_ex(u32 topology, u32 blend, u32 depth, u32 mesh,
 
 static const char *pipe_cache_prefix(char *buf, size_t cap) {
     const char *e = getenv("PS2_PIPELINE_CACHE");
-    const char *ud;
     const char *base;
     if (e && *e == '0' && !e[1]) return NULL;
     if (e && *e) { snprintf(buf, cap, "%s", e); return buf; }
-    ud = ps2_user_data_dir();
-    if (ud && *ud) {
-        snprintf(buf, cap, "%s/cache/ac5_pipelines", ud);
-        return buf;
-    }
     base = SDL_GetBasePath();
     snprintf(buf, cap, "%sac5_pipelines", base ? base : "");
     return buf;

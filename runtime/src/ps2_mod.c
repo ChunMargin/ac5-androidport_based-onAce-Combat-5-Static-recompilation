@@ -5,7 +5,6 @@
 #include "ps2_modapi.h"
 #include "ps2_params.h"
 #include "ps2_patch.h"
-#include "ps2_settings.h"
 #include "ps2_vfs.h"
 
 #include <limits.h>
@@ -469,14 +468,6 @@ static void load_order_build(void) {
 
 void ps2_mod_init(void) {
     const char *root = getenv("PS2_MOD_DIR");
-    char data_mods[1024];
-    if (!root || !*root) {
-        const char *ud = ps2_user_data_dir();
-        if (ud && *ud) {
-            snprintf(data_mods, sizeof data_mods, "%s/mods", ud);
-            root = data_mods;
-        }
-    }
     DIR *d;
     struct dirent *e;
     u32 enabled = 0, files = 0;
