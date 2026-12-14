@@ -6,7 +6,8 @@ Always-on repository rules for AI agents operating in this workspace (`ac5-andro
 
 ## 1. Project Identity & Core Constraints
 
-- **Target:** Unofficial **Android (`arm64-v8a`)** port of *Ace Combat 5: The Unsung War* (`SLUS-20851` NTSC-U) static recompilation using **Vulkan 1.3 + SDL3 + Dear ImGui**.
+- **Target:** Unofficial **Android (`arm64-v8a`)** port of *Ace Combat 5: The Unsung War* (`SLUS-20851` NTSC-U) using **Vulkan 1.3 + SDL3 + Dear ImGui**.
+  - Default Android builds compile with `-DPS2_CLEANROOM=ON` (`ps2_cleanroom.c` on-device ISO/ELF extraction, `ps2_r5900_interp.c` R5900 oracle, and `ps2_arm64_jit.c` native ARM64 JIT with `ac5_arm64_cache.bin`), bundling zero copyrighted game binaries. Static AOT mode (`generated/`, `-Pps2Cleanroom=OFF`) remains intact for Desktop (`ac5`, `gsreplay`) and optional Android A/B builds.
 - **Compiler & Language Rules (`CMakeLists.txt`):**
   - C sources compile as **C23**; C++ sources compile as **C++17 with `-fno-exceptions -fno-rtti`** and `-Wall -Wextra`.
   - Never use C++ exceptions (`try`/`catch`/`throw`), `dynamic_cast`, or `typeid`.

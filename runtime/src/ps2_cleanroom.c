@@ -1,4 +1,5 @@
 #include "ps2_cleanroom.h"
+#include "ps2_arm64_jit.h"
 #include "ps2_vfs.h"
 #include "ps2_hle.h"
 
@@ -705,7 +706,18 @@ int ps2_cleanroom_process_disc(const char *cache_dir,
         save_cached_image(cache_dir, &meta);
     }
 
-    report_progress(cb, user, 0.88f, "Binding HLE overrides & R5900 execution engine...");
+    g_entry_point = meta.entry_point;
+    g_text_lo = meta.text_lo;
+    g_text_hi = meta.text_hi;
+
+    report_progress(cb, user, 0.94f, "Initializing native ARM64 recompiler...");
+    ps2_arm64_jit_init(cache_dir, meta.text_lo, meta.text_hi, meta.elf_sha256,
+                       k_cleanroom_overrides,
+                       (unsigned)(sizeof(k_cleanroom_overrides) / sizeof(k_cleanroom_overrides[0])),
+                       k_cleanroom_hooks,
+                       (unsigned)(sizeof(k_cleanroom_hooks) / sizeof(k_cleanroom_hooks[0])));
+
+    report_progress(cb, user, 0.97f, "Binding HLE overrides & R5900 execution engine...");
     if (ps2_r5900_init(meta.text_lo, meta.text_hi,
                        k_cleanroom_overrides,
                        (unsigned)(sizeof(k_cleanroom_overrides) / sizeof(k_cleanroom_overrides[0])),
@@ -715,9 +727,6 @@ int ps2_cleanroom_process_disc(const char *cache_dir,
         return -1;
     }
 
-    g_entry_point = meta.entry_point;
-    g_text_lo = meta.text_lo;
-    g_text_hi = meta.text_hi;
     atomic_store_explicit(&g_ready, 1, memory_order_release);
     report_progress(cb, user, 1.0f, "Ready to boot Ace Combat 5.");
     return 0;
@@ -736,7 +745,11 @@ void ps2_cleanroom_dispatch(ps2_ctx *ctx, u32 addr) {
         ps2_log("cleanroom: dispatch to %08X before disc processed", addr);
         return;
     }
-    ps2_r5900_dispatch(ctx, addr);
+    if (ps2_arm64_jit_is_active()) {
+        ps2_arm64_jit_dispatch(ctx, addr);
+    } else {
+        ps2_r5900_dispatch(ctx, addr);
+    }
 }
 
 ps2_fn ps2_cleanroom_lookup(u32 addr) {
@@ -786,6 +799,7 @@ int ps2_cleanroom_selftest(void) {
     }
 
     if (ps2_r5900_selftest() != 0) fails++;
+    if (ps2_arm64_jit_selftest() != 0) fails++;
     ps2_log("cleanroom selftest: %s", fails ? "FAILED" : "PASSED");
     return fails ? 1 : 0;
 }

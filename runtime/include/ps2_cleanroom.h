@@ -35,6 +35,8 @@ int    ps2_r5900_init(u32 text_lo, u32 text_hi,
                       const ps2_cleanroom_binding *hooks, unsigned n_hooks);
 void   ps2_r5900_dispatch(ps2_ctx *ctx, u32 addr);
 int    ps2_r5900_selftest(void);
+void   ps2_r5900_exec_cop2(ps2_ctx *ctx, u32 pc, u32 w);
+void   ps2_r5900_exec_mmi(ps2_ctx *ctx, u32 pc, u32 w);
 
 #ifdef __cplusplus
 }

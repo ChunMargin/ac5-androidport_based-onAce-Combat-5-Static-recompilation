@@ -643,7 +643,7 @@ void draw_setup_overlay(const ps2_ui_viewport &vp) {
     const ImGuiWindowFlags f = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize
                              | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
 #ifdef PS2_CLEANROOM
-    const char *win_title = "Ace Combat 5 - Clean-Room Android Port";
+    const char *win_title = "Ace Combat 5 - Android Port";
 #else
     const char *win_title = "Ace Combat 5 - Android Port";
 #endif
@@ -673,7 +673,7 @@ void draw_setup_overlay(const ps2_ui_viewport &vp) {
         }
 
         ImGui::SeparatorText("Game Files");
-        ImGui::TextWrapped("Clean-room build: zero copyrighted game binaries or assets are bundled in this APK.");
+        ImGui::TextWrapped("No game binaries or disc assets are bundled in this APK.");
         ImGui::TextWrapped("Import your NTSC-U Ace Combat 5 (SLUS-20851) ISO, or place 'ac5.iso' in: %s",
                            ps2_android_external_dir());
         ImGui::Spacing();
