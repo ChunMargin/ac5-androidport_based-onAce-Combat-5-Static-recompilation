@@ -1,4 +1,6 @@
 #include "ps2_gfxq.h"
+#include "ps2_android.h"
+#include "ps2_perf.h"
 #include "rn.h"
 
 #include <stdio.h>
@@ -61,8 +63,18 @@ static u64 st_producer_ns, st_drain_ns;
 
 static u64 speed_present_ns, speed_present_n, speed_work_ns;
 static u64 speed_vu_runs, speed_vu_insns, speed_vu_guards;
+static int g_gfxq_perf_active;
+static struct {
+    u64 start_ns;
+    u64 fields, dropped;
+    u64 queued_bytes;
+    u64 field_wait_ns, ring_wait_ns, drain_ns;
+    u64 present_n, present_ns, work_ns;
+    u64 vu_runs, vu_insns, vu_guards;
+} gfxq_perf_base;
+u64 ps2_kernel_vblank_count(void);
 void ps2_vu1_speed_counters(u64 *, u64 *, u64 *);
-int ps2_speed_enabled(void) {
+static int ps2_speed_env_enabled(void) {
     static int enabled = -1;
     int value = __atomic_load_n(&enabled, __ATOMIC_RELAXED);
     if (value < 0) {
@@ -71,12 +83,69 @@ int ps2_speed_enabled(void) {
     }
     return value;
 }
+int ps2_speed_enabled(void) {
+    return ps2_speed_env_enabled() || (__atomic_load_n(&g_gfxq_perf_active, __ATOMIC_RELAXED) != 0);
+}
+void ps2_gfxq_perf_set(int on, int reset) {
+    if (reset) {
+        u64 vr = 0, vi = 0, vg = 0;
+        ps2_vu1_speed_counters(&vr, &vi, &vg);
+        pthread_mutex_lock(&q_lock);
+        gfxq_perf_base.start_ns = gq_now_ns();
+        gfxq_perf_base.fields = ps2_kernel_vblank_count();
+        gfxq_perf_base.dropped = ps2_kernel_vblank_missed();
+        gfxq_perf_base.queued_bytes = __atomic_load_n(&st_bytes, __ATOMIC_RELAXED);
+        gfxq_perf_base.field_wait_ns = __atomic_load_n(&st_field_wait_ns, __ATOMIC_RELAXED);
+        gfxq_perf_base.ring_wait_ns = st_producer_ns;
+        gfxq_perf_base.drain_ns = __atomic_load_n(&st_drain_ns, __ATOMIC_RELAXED);
+        gfxq_perf_base.present_n = speed_present_n;
+        gfxq_perf_base.present_ns = speed_present_ns;
+        gfxq_perf_base.work_ns = speed_work_ns;
+        gfxq_perf_base.vu_runs = vr;
+        gfxq_perf_base.vu_insns = vi;
+        gfxq_perf_base.vu_guards = vg;
+        pthread_mutex_unlock(&q_lock);
+    }
+    __atomic_store_n(&g_gfxq_perf_active, on ? 1 : 0, __ATOMIC_RELAXED);
+    if (on) {
+        pthread_mutex_lock(&q_lock);
+        pthread_cond_signal(&q_not_empty);
+        pthread_mutex_unlock(&q_lock);
+    }
+}
+void ps2_gfxq_perf_snapshot(ps2_gfxq_perf_t *out) {
+    u64 now = gq_now_ns();
+    u64 vr = 0, vi = 0, vg = 0;
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    ps2_vu1_speed_counters(&vr, &vi, &vg);
+    pthread_mutex_lock(&q_lock);
+    out->wall_s = gfxq_perf_base.start_ns ? (double)(now - gfxq_perf_base.start_ns) / 1e9 : 0.0;
+    out->fields = ps2_kernel_vblank_count() - gfxq_perf_base.fields;
+    out->dropped = ps2_kernel_vblank_missed() - gfxq_perf_base.dropped;
+    out->gfxq_on = ps2_gfxq_on;
+    out->pending = q_fields_pending;
+    out->ring_fill_bytes = __atomic_load_n(&q_head, __ATOMIC_RELAXED) - q_tail;
+    out->ring_peak_bytes = st_peak_fill;
+    out->ring_cap_bytes = q_cap;
+    out->queued_bytes = __atomic_load_n(&st_bytes, __ATOMIC_RELAXED) - gfxq_perf_base.queued_bytes;
+    out->ee_wait_field_ms = (double)(__atomic_load_n(&st_field_wait_ns, __ATOMIC_RELAXED) - gfxq_perf_base.field_wait_ns) / 1e6;
+    out->ee_wait_ring_ms = (double)(st_producer_ns - gfxq_perf_base.ring_wait_ns) / 1e6;
+    out->ee_wait_drain_ms = (double)(__atomic_load_n(&st_drain_ns, __ATOMIC_RELAXED) - gfxq_perf_base.drain_ns) / 1e6;
+    out->present_n = speed_present_n - gfxq_perf_base.present_n;
+    out->present_ms = (double)(speed_present_ns - gfxq_perf_base.present_ns) / 1e6;
+    out->worker_active_ms = (double)(speed_work_ns - gfxq_perf_base.work_ns) / 1e6;
+    out->vu_runs = vr - gfxq_perf_base.vu_runs;
+    out->vu_insns = vi - gfxq_perf_base.vu_insns;
+    out->vu_guards = vg - gfxq_perf_base.vu_guards;
+    pthread_mutex_unlock(&q_lock);
+}
 void ps2_scene_speed_report(double dt);
 void ps2_speed_sample(u64 fields, u64 dropped) {
     static u64 prev_ns, prev_fields, prev_dropped, prev_present, prev_n, prev_work;
     static u64 prev_field_wait, prev_ring_wait, prev_drain, prev_bytes;
     static u64 prev_vu_runs, prev_vu_insns, prev_vu_guards;
-    if (!ps2_speed_enabled()) return;
+    if (!ps2_speed_env_enabled()) return;
     u64 now = gq_now_ns();
     if (!prev_ns) {
         ps2_log("speed: diagnostics v1; 5s intervals, scene dispatch is not simulation FPS; collision/VIF fixes 2026-09-06");
@@ -202,12 +271,15 @@ static void *q_main(void *unused) {
     int speed_on=ps2_speed_enabled();
     pthread_mutex_lock(&q_lock);
     for (;;) {
+        speed_on = ps2_speed_enabled();
+        if (!speed_on) speed_burst = 0;
         while (q_running && __atomic_load_n(&q_head, __ATOMIC_SEQ_CST) == q_tail) {
             if (speed_burst) { speed_work_ns += gq_now_ns()-speed_burst; speed_burst=0; }
             __atomic_store_n(&q_busy, 0, __ATOMIC_SEQ_CST);
             pthread_cond_broadcast(&q_idle);
             if (__atomic_load_n(&q_head, __ATOMIC_SEQ_CST) != q_tail) break;
             pthread_cond_wait(&q_not_empty, &q_lock);
+            speed_on = ps2_speed_enabled();
         }
         if (!q_running && __atomic_load_n(&q_head, __ATOMIC_SEQ_CST) == q_tail) break;
         __atomic_store_n(&q_busy, 1, __ATOMIC_SEQ_CST);
@@ -272,7 +344,11 @@ void ps2_gfxq_init(void) {
         return;
     }
 
+#ifdef __ANDROID__
+    mb = 16;
+#else
     mb = 64;
+#endif
     { const char *m = getenv("PS2_ASYNC_MB");
       if (m && *m) { double v = atof(m); if (v >= 1.0 && v <= 1024.0) mb = (size_t)v; } }
     { const char *d = getenv("PS2_ASYNC_FIELDS");
@@ -287,7 +363,7 @@ void ps2_gfxq_init(void) {
     }
     q_head = q_tail = q_producer_tail = q_reserved_end = 0;
     q_running = 1;
-    if (pthread_create(&q_thread, NULL, q_main, NULL) != 0) {
+    if (ps2_android_pthread_create(&q_thread, q_main, NULL) != 0) {
         ps2_log("gfxq: cannot start the worker thread; staying synchronous");
         free(q_buf); q_buf = NULL; q_running = 0;
         return;

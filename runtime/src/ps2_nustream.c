@@ -1,13 +1,21 @@
 #include "ps2_nustream.h"
 #include "ps2_hle.h"
 #include "ps2_vfs.h"
-#include <SDL3/SDL.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+
+#define NUSTREAM_STREAM_THRESH (256u << 10)
+#define NUSTREAM_WIN_BYTES     (128u << 10)
 
 void ps2_spu2_decode_block(const u8 *, s16 *, int *, int *, u32 *);
 typedef struct {
     u8 *data;
+    const ps2_disc_file *file;
+    u64 file_base;
+    u32 file_span;
+    u8 *win;
+    u32 win_off, win_len;
     u32 bytes, channels, interleave, pitch, voice[2], paused;
     s32 loop;
     u64 phase;
@@ -18,7 +26,7 @@ typedef struct {
     s16 previous_block[2];
 } nu_stream;
 static nu_stream streams[8];
-static SDL_SpinLock stream_lock;
+static pthread_mutex_t stream_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static u32 disk_offset(const nu_stream *s, u32 byte, u32 ch) {
     return byte / s->interleave * s->interleave * s->channels
@@ -32,6 +40,10 @@ static int read_bytes(const ps2_disc_file *f, u64 pos, u32 size, u8 *out) {
 void ps2_nustream_command(u32 cmd, const u32 *a, const char *name) {
     u32 slot = a[0];
     u8 *data = NULL;
+    u8 *win = NULL;
+    const ps2_disc_file *sfile = NULL;
+    u64 sbase = 0;
+    u32 sspan = 0, swin_len = 0;
     nu_stream candidate = {0};
     if (cmd == 7 && slot < 8) {
         candidate.bytes = a[1]; candidate.channels = a[2];
@@ -43,40 +55,72 @@ void ps2_nustream_command(u32 cmd, const u32 *a, const char *name) {
             u32 span = disk_offset(&candidate, candidate.bytes - 16, candidate.channels - 1) + 16;
             const ps2_disc_file *f = ps2_vfs_find(name);
             u8 header[4];
-            data = (u8 *)malloc(span);
-            if (!data || !read_bytes(f, a[6], 4, header) || memcmp(header, "NPSF", 4) ||
-                !read_bytes(f, (u64)a[6] + 2048, span, data)) {
-                free(data); data = NULL;
+            if (read_bytes(f, a[6], 4, header) && memcmp(header, "NPSF", 4) == 0) {
+#ifdef __ANDROID__
+                if (span > NUSTREAM_STREAM_THRESH) {
+                    u32 pre = span < NUSTREAM_WIN_BYTES ? span : NUSTREAM_WIN_BYTES;
+                    win = (u8 *)malloc(NUSTREAM_WIN_BYTES);
+                    if (win && read_bytes(f, (u64)a[6] + 2048, pre, win)) {
+                        sfile = f;
+                        sbase = (u64)a[6] + 2048;
+                        sspan = span;
+                        swin_len = pre;
+                    } else {
+                        free(win);
+                        win = NULL;
+                    }
+                } else
+#endif
+                {
+                    data = (u8 *)malloc(span);
+                    if (!data || !read_bytes(f, (u64)a[6] + 2048, span, data)) {
+                        free(data); data = NULL;
+                    }
+                }
             }
         }
         ps2_log("nustream: open slot=%u file='%s' offset=%08X bytes/ch=%u channels=%u interleave=%u pitch=%u result=%s",
-                slot, name, a[6], a[1], a[2], a[3], a[4], data ? "loaded" : "FAILED");
+                slot, name, a[6], a[1], a[2], a[3], a[4],
+                (data || win) ? (win ? "streaming" : "loaded") : "FAILED");
     }
-    SDL_LockSpinlock(&stream_lock);
+    pthread_mutex_lock(&stream_lock);
     if (cmd == 2) {
-        for (u32 i = 0; i < 8; i++) { free(streams[i].data); memset(&streams[i], 0, sizeof streams[i]); }
+        for (u32 i = 0; i < 8; i++) {
+            free(streams[i].data);
+            free(streams[i].win);
+            memset(&streams[i], 0, sizeof streams[i]);
+        }
     } else if (slot < 8) {
         nu_stream *s = &streams[slot];
         switch (cmd) {
         case 10: if (s->ready) s->playing = 1; break;
         case 6: s->voice[0] = a[1]; s->voice[1] = a[2]; break;
         case 7:
-            free(s->data); s->data = data;
+            free(s->data); free(s->win);
+            s->data = data;
+            s->file = sfile; s->file_base = sbase; s->file_span = sspan;
+            s->win = win; s->win_off = 0; s->win_len = swin_len;
             s->bytes = candidate.bytes; s->channels = candidate.channels;
             s->interleave = candidate.interleave; s->pitch = candidate.pitch;
             s->phase = 0; s->block = ~0u; s->ended = s->playing = 0;
             s->mixed = s->audible = 0;
-            s->ready = data != NULL;
+            s->ready = (data != NULL || win != NULL);
             memset(s->h1, 0, sizeof s->h1); memset(s->h2, 0, sizeof s->h2);
             break;
         case 8: s->loop = (s32)a[1]; break;
-        case 11: s->playing = s->ready = 0; free(s->data); s->data = NULL; break;
+        case 11:
+            s->playing = s->ready = 0;
+            free(s->data); s->data = NULL;
+            free(s->win); s->win = NULL;
+            s->file = NULL; s->file_base = 0; s->file_span = 0;
+            s->win_off = 0; s->win_len = 0;
+            break;
         case 13: s->paused = a[1] != 0; break;
         case 15: s->paused = 0; s->loop = -1; break;
         case 23: s->pitch = a[1] & 0x3fff; break;
         }
     }
-    SDL_UnlockSpinlock(&stream_lock);
+    pthread_mutex_unlock(&stream_lock);
 }
 
 int ps2_nustream_selftest(void) {
@@ -162,36 +206,56 @@ int ps2_nustream_file_selftest(const char *disc) {
 }
 
 void ps2_nustream_status(u32 slot, u32 *position, u32 *ended) {
-    SDL_LockSpinlock(&stream_lock);
+    pthread_mutex_lock(&stream_lock);
     nu_stream *s = &streams[slot];
     *position = s->ended ? ~0u : (u32)((s->phase >> 12) / 28 * 16 * s->channels);
     *ended = s->ended;
-    SDL_UnlockSpinlock(&stream_lock);
+    pthread_mutex_unlock(&stream_lock);
 }
 
 void ps2_nustream_report(u32 slot) {
-    SDL_LockSpinlock(&stream_lock);
+    pthread_mutex_lock(&stream_lock);
     nu_stream *s = &streams[slot];
     ps2_log("nustream: audio slot=%u ready=%u playing=%u paused=%u voices=%u,%u loop=%08X mixed=%llu audible=%llu",
             slot, s->ready, s->playing, s->paused, s->voice[0], s->voice[1], (u32)s->loop,
             (unsigned long long)s->mixed, (unsigned long long)s->audible);
-    SDL_UnlockSpinlock(&stream_lock);
+    pthread_mutex_unlock(&stream_lock);
 }
 
 u64 ps2_nustream_voice_mask(void) {
     u64 mask = 0;
-    SDL_LockSpinlock(&stream_lock);
+    pthread_mutex_lock(&stream_lock);
     for (u32 i = 0; i < 8; i++) if (streams[i].ready) {
         for (u32 ch = 0; ch < streams[i].channels; ch++)
             if (streams[i].voice[ch] < 48) mask |= 1ull << streams[i].voice[ch];
     }
-    SDL_UnlockSpinlock(&stream_lock);
+    pthread_mutex_unlock(&stream_lock);
     return mask;
+}
+
+static const u8 *stream_get_block(nu_stream *s, u32 off, u8 scratch[16]) {
+    if (s->data) return s->data + off;
+    if (s->win && s->file && off + 16u <= s->file_span) {
+        if (off < s->win_off || off + 16u > s->win_off + s->win_len) {
+            u32 avail = s->file_span - off;
+            u32 want = avail < NUSTREAM_WIN_BYTES ? avail : NUSTREAM_WIN_BYTES;
+            if (want >= 16u && read_bytes(s->file, s->file_base + off, want, s->win)) {
+                s->win_off = off;
+                s->win_len = want;
+            } else {
+                memset(scratch, 0, 16);
+                return scratch;
+            }
+        }
+        return s->win + (off - s->win_off);
+    }
+    memset(scratch, 0, 16);
+    return scratch;
 }
 
 static s16 saturate(int v) { return v > 32767 ? 32767 : v < -32768 ? -32768 : (s16)v; }
 void ps2_nustream_mix(s16 *out, u32 frames, const s16 volumes[48][2]) {
-    SDL_LockSpinlock(&stream_lock);
+    pthread_mutex_lock(&stream_lock);
     for (u32 i = 0; i < 8; i++) {
         nu_stream *s = &streams[i];
         if (!s->ready || !s->playing || s->paused || s->ended) continue;
@@ -209,9 +273,10 @@ void ps2_nustream_mix(s16 *out, u32 frames, const s16 volumes[48][2]) {
             if (s->block != block) {
                 for (u32 ch = 0; ch < s->channels; ch++) {
                     u32 flags;
+                    u8 scratch[16];
+                    const u8 *blk = stream_get_block(s, disk_offset(s, block * 16, ch), scratch);
                     s->previous_block[ch] = (s16)s->h1[ch];
-                    ps2_spu2_decode_block(s->data + disk_offset(s, block * 16, ch),
-                                         s->pcm[ch], &s->h1[ch], &s->h2[ch], &flags);
+                    ps2_spu2_decode_block(blk, s->pcm[ch], &s->h1[ch], &s->h2[ch], &flags);
                 }
                 s->block = block;
             }
@@ -233,5 +298,5 @@ void ps2_nustream_mix(s16 *out, u32 frames, const s16 volumes[48][2]) {
             s->phase += s->pitch;
         }
     }
-    SDL_UnlockSpinlock(&stream_lock);
+    pthread_mutex_unlock(&stream_lock);
 }

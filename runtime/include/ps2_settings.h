@@ -79,6 +79,7 @@ void ps2_settings_default_bindings(ps2_settings *s, int keyboard, int pad);
 void ps2_settings_apply_preset(ps2_settings *s, int preset);
 int  ps2_settings_preset_matches(const ps2_settings *s);
 void ps2_settings_load(void);
+int  ps2_settings_load_file(const char *path);
 void ps2_settings_save(void);
 int  ps2_settings_save_pending(void);
 void ps2_settings_disable_file(void);

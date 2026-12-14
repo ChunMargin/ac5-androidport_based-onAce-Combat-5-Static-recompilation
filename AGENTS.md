@@ -1,0 +1,75 @@
+# AGENTS.md — Ace Combat 5 Android Port Rules
+
+Always-on repository rules for AI agents operating in this workspace (`ac5-androidport_based-onAce-Combat-5-Static-recompilation`).
+
+---
+
+## 1. Project Identity & Core Constraints
+
+- **Target:** Unofficial **Android (`arm64-v8a`)** port of *Ace Combat 5: The Unsung War* (`SLUS-20851` NTSC-U) static recompilation using **Vulkan 1.3 + SDL3 + Dear ImGui**.
+- **Compiler & Language Rules (`CMakeLists.txt`):**
+  - C sources compile as **C23**; C++ sources compile as **C++17 with `-fno-exceptions -fno-rtti`** and `-Wall -Wextra`.
+  - Never use C++ exceptions (`try`/`catch`/`throw`), `dynamic_cast`, or `typeid`.
+  - Headers included by C files (`ps2_android.h`, `ps2_ui.h`, `ps2_touch.h`, `ps2_android_agent.h`) MUST remain valid C23 inside `#ifdef __cplusplus extern "C" { #endif`.
+- **Cross-Platform & Target Parity:**
+  - Every source in `RUNTIME_SOURCES` compiles for Android (`main`) AND Desktop (`ac5`, `gsreplay`).
+  - Isolate Android-only code behind `#ifdef __ANDROID__` and keep valid `#else` stubs so Desktop and `gsreplay` never break or regress.
+  - Never modify `third_party/` (`SDL3`, `imgui`, `lua`).
+- **Static Recompilation Build & Debug Guardrails:**
+  - **Never Clean the Build:** Never run `--clean-first`, `--target clean`, or delete `android/app/.cxx/`; always rely on incremental Ninja builds.
+  - **Never Edit or Wildcard-Scan `generated/`:** Recompiled guest C files (`ps2_code_*.c`) and generated headers are read-only outputs of `tools/ps2recomp`.
+  - **Avoid Editing Shared Guest Headers (`ps2_runtime.h`, `ps2_mmi.h`, `ps2_vu0.h`):** Editing them triggers a multi-minute rebuild of all 43 generated files; prefer narrow runtime headers (such as `ps2_perf.h`) or batch unavoidable changes cleanly.
+  - **Three-Strike Circuit Breaker:** After 2 failed fix attempts on the same runtime/Vulkan/build issue, stop and re-read exact source lines and logs/tombstones; on strike 3, stop guessing and analyze with the user.
+- **Legal & Git Hygiene:**
+  - NEVER commit, stage, or distribute copyrighted assets or local outputs: `generated/`, `ps2_image.bin`, `SLUS_208.51`, `*.iso`, `*.apk`, or `out/`.
+- **Documentation & Codebase Language Policy:**
+  - All repository documentation (`*.md`), source comments, skills, scripts, and commit messages MUST be written in **English**.
+  - Non-English languages are strictly for interactive chat with the user.
+
+---
+
+## 2. Shell & Environment Rules (Windows)
+
+- **Shell:** Windows PowerShell 5.1 (`run_command`). Never use `&&` or `||`; use `;` and check `$LASTEXITCODE`.
+- **ADB Error Handling:** `adb.exe` writes informational messages and connection errors to `stderr`. Always run ADB through `.\scripts\ac5_adb.ps1` (or temporarily wrap `$ErrorActionPreference = "Continue"` around raw `adb` calls).
+- **Java / Android Toolchain:**
+  - JDK 21: `C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot`
+  - Android SDK: `%LOCALAPPDATA%\Android\Sdk` (`compileSdk 35`, `minSdk 29`, `ndk 27.3.13750724`, `cmake 3.22.1`)
+  - Prefer `.\scripts\ac5_adb.ps1 build-deploy -Release -Launch` (auto-sets `JAVA_HOME`, builds `app-release.apk` with `-O2/-O3/-O1`, installs, launches, and verifies `status` JSON).
+
+---
+
+## 3. UI & Touch Architecture Map
+
+Do not re-introduce monolithic UI code or device-specific hardcoded pixel layouts. Respect the clean module boundaries:
+
+| Module | Responsibility |
+| :--- | :--- |
+| [AC5Activity.java](android/app/src/main/java/com/ac5recomp/android/AC5Activity.java) | Android `SDLActivity`, immersive bars, cutout/gesture `WindowInsets` JNI forwarding (`nativeSetSafeInsets`), and debuggable-only `AGENT_CMD` `BroadcastReceiver` (`nativeAgentCommand`). |
+| [ps2_android.c](runtime/src/ps2_android.c) | Internal/external storage paths, ISO/disc discovery, thread-safe safe-area insets (`ps2_android_get_safe_insets`), and 8 MB stack pthread helper. |
+| [ps2_ui.cpp](runtime/src/ps2_ui.cpp) | Explicit UI state machine (`ps2_ui_mode`: `GAME`, `SETUP`, `SETTINGS`, `TOUCH_EDITOR`), shared Dear ImGui widgets, Desktop 7-tab menu, setup overlay, and strict event consumption. |
+| [ps2_ui_mobile.cpp](runtime/src/ps2_ui_mobile.cpp) | Android breakpoint-driven Mobile UI (`TABLET`, `COMPACT_LANDSCAPE`, landscape-only), `ui_theme.ini` live parser, `SimViewport`, and typography-scaled controls. |
+| [ps2_touch.cpp](runtime/src/ps2_touch.cpp) | Edge-anchored isotropic `responsive_v3` 9-cluster touch engine (incl. `L3`/`R3`), presets, floating sticks, 8-way D-Pad diagonal sweep, sticky hold hysteresis, and WYSIWYG **Configure Touch Layout** editor. |
+| [ps2_android_agent.cpp](runtime/src/ps2_android_agent.cpp) | Synchronous JNI `AGENT_CMD` JSON mailbox, render-thread ticker (`ps2_agent_tick()`), `ui dump` + layout validation serializer, and synthetic DualShock 2 pad injector. |
+
+### Non-Negotiable UI Design Invariants
+1. **No Static Pixel Positions:** All touch clusters use edge-anchored isotropic thumb units (`u`) inside the hardware safe-area `[safe_l, safe_t, safe_r, safe_b]`.
+2. **Never Poll Inside `ps2_ui_draw()`:** Hot-patch polling and `AGENT_CMD` execution belong in `ps2_agent_tick()` inside `pump_events()`, NEVER inside Vulkan render functions.
+3. **Never Lock Out Settings:** `MENU` button visibility and `Back` / `F4` handling must always remain accessible; `ps2_ui_event()` must consume events when not in `GAME` mode.
+4. **Typography-Proportional Controls:** Interactive button/header/nav heights must scale with `ps2_cfg.ui_scale * theme.font_scale` so text never overflows at `1.85x`.
+
+---
+
+## 4. Mandatory Autonomous ADB & Verification Loop
+
+When modifying Android UI, Touch Overlay, Vulkan rendering, or runtime behavior:
+
+1. **Read the Project Skill First:** Load `.agents/skills/ac5-android-adb-workflow/SKILL.md` for full CLI flags, `AGENT_CMD` commands, and multi-aspect audit procedures.
+2. **JSON & Telemetry-Driven Verification (No Regular Screenshots):**
+   - Dear ImGui + Touch Overlay render inside Vulkan, so Android Accessibility (`uiautomator` / `android layout`) sees zero elements.
+   - Always inspect UI state, exact control coordinates, and overlaps via `.\scripts\ac5_adb.ps1 ui-dump` or `.\scripts\ac5_adb.ps1 audit-ui` (JSON-only).
+   - When optimizing CPU, memory, or Vulkan 3D rendering, measure A/B telemetry and memory via `.\scripts\ac5_adb.ps1 bench` (`AGENT_CMD perf start/snapshot/stop`).
+   - Do NOT capture menu/UI screenshots during regular verification workflows; use `.\scripts\ac5_adb.ps1 screenshot` + `read_file` ONLY when explicitly requested by the user or when diagnosing a specific visual rendering bug.
+3. **Simulated Viewport Cleanup:** Any command or script that switches `viewport <w> <h> [dpi]` MUST restore `viewport reset` and `ui mode game` inside a `finally` block.
+4. **Non-Blocking Logcat:** Never run bare blocking `adb logcat`. Always pass `-d -t <N>` (or `.\scripts\ac5_adb.ps1 logcat`).
+5. **No Unverified Claims:** Never report an APK build, ADB action, or runtime/UI change as working unless you executed it after your final edit and directly observed the passing build, ADB, or JSON telemetry output.

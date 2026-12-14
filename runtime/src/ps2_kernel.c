@@ -3,6 +3,7 @@
 #include "ps2_statecap.h"
 #include "ps2_modapi.h"
 #include "ps2_settings.h"
+#include "ps2_android.h"
 
 int ps2_gs_present(void);
 void ps2_gs_stats(u64 *prims, u64 *pixels, u64 *regs);
@@ -372,7 +373,7 @@ static void sys_start_thread(ps2_ctx *ctx) {
     threads[id].ctx.vu0.vf[0].f[3] = 1.0f;
     threads[id].arg = A1;
     threads[id].status = THS_READY;
-    if (pthread_create(&threads[id].th, NULL, thread_trampoline, &threads[id]) != 0) {
+    if (ps2_android_pthread_create(&threads[id].th, thread_trampoline, &threads[id]) != 0) {
         threads[id].status = THS_DORMANT;
         pthread_mutex_unlock(&ee_lock); RET(-1); return;
     }
@@ -1319,6 +1320,7 @@ void ps2_kernel_poll_vblank(void) {
 }
 
 u64 ps2_kernel_vblank_count(void) { return vblank_delivered; }
+uint64_t ps2_kernel_vblank_missed(void) { return __atomic_load_n(&vblank_missed, __ATOMIC_RELAXED); }
 
 static const char *ths_name(int st) {
     switch (st) {
@@ -1386,7 +1388,9 @@ static void ee_statecap(const char *dir) {
 
 void ps2_kernel_init(void) {
     ps2_statecap_register("ee", ee_statecap);
+#ifndef __ANDROID__
     self_tid = 0;
+#endif
     threads[0].used = 1;
     threads[0].status = THS_RUN;
     threads[0].cur_prio = 64;
@@ -1394,9 +1398,22 @@ void ps2_kernel_init(void) {
     pthread_cond_init(&threads[0].cv, NULL);
     current_tid = 0;
     intr_stack_top = 0x01EFFF00u;
+#ifndef __ANDROID__
     vblank_running = 1;
     pthread_create(&vblank_th, NULL, vblank_timer, NULL);
     pthread_detach(vblank_th);
+#endif
+}
+
+void ps2_kernel_attach_main_thread(void) {
+    self_tid = 0;
+#ifdef __ANDROID__
+    if (!vblank_running) {
+        vblank_running = 1;
+        pthread_create(&vblank_th, NULL, vblank_timer, NULL);
+        pthread_detach(vblank_th);
+    }
+#endif
 }
 
 void ps2_timers_report(void);

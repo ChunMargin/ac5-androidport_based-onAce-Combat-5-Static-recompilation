@@ -1,11 +1,17 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "ps2_ui.h"
+#include "ps2_ui_internal.h"
+#include "ps2_ui_mobile.h"
 #include "ps2_settings.h"
+#include "ps2_android.h"
+#include "ps2_android_agent.h"
+#include "ps2_touch.h"
 
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_vulkan.h"
 
+#include <algorithm>
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
@@ -14,18 +20,27 @@
 
 extern "C" void ps2_log(const char *fmt, ...);
 
+const ps2_ui_preset_info ps2_ui_presets[4] = {
+    { "Low",    "Native PS2 640x448 with bilinear scaling. Fastest & lightest on battery." },
+    { "Medium", "2x internal resolution (1280x896) with 4x anisotropic filtering." },
+    { "High",   "3x internal resolution (1920x1344), 8x anisotropic filtering & light sharpening." },
+    { "Ultra",  "4x internal resolution (2560x1792), 16x anisotropic filtering & sharpening." },
+};
+
+SDL_Window *ps2_ui_g_window = nullptr;
+float ps2_ui_g_dpi = 1.0f;
+float ps2_ui_g_max_aniso = 0.0f;
+
 namespace {
 
-bool g_init, g_visible;
-SDL_Window *g_window;
-float g_max_aniso;
-float g_dpi = 1.0f;
-VkFormat g_color_format;
+bool g_init = false;
+bool g_visible = false;
+VkFormat g_color_format = VK_FORMAT_UNDEFINED;
 
 enum { CAP_NONE, CAP_KEY, CAP_PAD };
-int g_cap = CAP_NONE, g_cap_act, g_cap_slot;
-bool g_cap_armed;
-Uint64 g_cap_start;
+int g_cap = CAP_NONE, g_cap_act = 0, g_cap_slot = 0;
+bool g_cap_armed = false;
+Uint64 g_cap_start = 0;
 Sint16 g_cap_base[SDL_GAMEPAD_AXIS_COUNT];
 
 enum { TAB_NONE = -1, TAB_KEYBOARD = 4, TAB_CONTROLLER = 5, TAB_ANALOG = 6 };
@@ -38,14 +53,11 @@ void check_vk(VkResult r) {
     if (r < 0) ps2_log("ui: Vulkan call failed (%d)", (int)r);
 }
 
-void changed(int dirty) { ps2_settings_touch(dirty | PS2_CFG_SAVE); }
-
-void gfx_changed(int dirty) {
-    ps2_cfg.preset = ps2_settings_preset_matches(&ps2_cfg);
-    changed(dirty);
-}
-
 void help(const char *text) {
+#ifdef __ANDROID__
+    ImGui::TextWrapped("%s", text);
+    ImGui::Spacing();
+#else
     ImGui::SameLine();
     ImGui::TextDisabled("(?)");
     if (ImGui::BeginItemTooltip()) {
@@ -54,6 +66,7 @@ void help(const char *text) {
         ImGui::PopTextWrapPos();
         ImGui::EndTooltip();
     }
+#endif
 }
 
 void env_note(const char *var, const char *what) {
@@ -61,16 +74,10 @@ void env_note(const char *var, const char *what) {
     if (v && *v) ImGui::TextColored(WARN, "%s=%s is set and %s.", var, v, what);
 }
 
-bool slider_pct(const char *label, float *v, float lo, float hi) {
-    float pct = *v * 100.0f;
-    if (ImGui::SliderFloat(label, &pct, lo * 100.0f, hi * 100.0f, "%.1f%%")) {
-        *v = pct / 100.0f;
-        return true;
-    }
-    return false;
-}
-
 void apply_style() {
+#ifdef __ANDROID__
+    ps2_ui_mobile_apply_style(nullptr);
+#else
     ImGui::StyleColorsDark();
     ImGuiStyle &s = ImGui::GetStyle();
     s.WindowRounding = 8.0f;
@@ -111,6 +118,7 @@ void apply_style() {
     c[ImGuiCol_TextSelectedBg]   = ImVec4(0.30f, 0.55f, 0.36f, 0.45f);
     c[ImGuiCol_NavCursor]        = ACCENT;
     c[ImGuiCol_PlotHistogram]    = ImVec4(0.36f, 0.70f, 0.44f, 1.00f);
+#endif
 }
 
 void bind_key(int act, int slot, int sc) {
@@ -119,7 +127,7 @@ void bind_key(int act, int slot, int sc) {
             for (int k = 0; k < PS2_BIND_SLOTS; k++)
                 if (ps2_cfg.key[a][k] == sc) ps2_cfg.key[a][k] = 0;
     ps2_cfg.key[act][slot] = sc;
-    changed(0);
+    ps2_ui_shared_changed(0);
 }
 
 void bind_pad(int act, int slot, int code) {
@@ -128,7 +136,7 @@ void bind_pad(int act, int slot, int code) {
             for (int k = 0; k < PS2_BIND_SLOTS; k++)
                 if (ps2_cfg.pad[a][k] == code) ps2_cfg.pad[a][k] = 0;
     ps2_cfg.pad[act][slot] = code;
-    changed(0);
+    ps2_ui_shared_changed(0);
 }
 
 void start_capture(int kind, int act, int slot) {
@@ -209,7 +217,679 @@ const Group GROUPS[] = {
     { "Right stick",  { PS2_ACT_RS_UP, PS2_ACT_RS_DOWN, PS2_ACT_RS_LEFT, PS2_ACT_RS_RIGHT } },
 };
 
-void binding_table(bool pad) {
+void draw_capture_popup() {
+    const char *id = "Rebind###capture";
+    bool open = ImGui::IsPopupOpen(id);
+    if (g_cap == CAP_NONE && !open) return;
+    if (g_cap != CAP_NONE && !open) ImGui::OpenPopup(id);
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always,
+                            ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_AlwaysAutoResize
+                                | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings))
+        return;
+    if (g_cap == CAP_NONE) {
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        return;
+    }
+    ImGui::Text("%s  (%s)", ps2_action_name(g_cap_act), g_cap_slot ? "secondary" : "primary");
+    ImGui::Spacing();
+    ImGui::TextColored(ACCENT, "%s", g_cap == CAP_KEY
+                       ? "Press a key..."
+                       : "Press a button, or push a stick or trigger...");
+    if (!g_cap_armed) ImGui::TextDisabled("Release all keys and buttons first.");
+    ImGui::TextDisabled("Esc cancels, Backspace clears.");
+    ImGui::Spacing();
+    if (ImGui::Button("Clear binding")) {
+        if (g_cap == CAP_KEY) bind_key(g_cap_act, g_cap_slot, 0);
+        else bind_pad(g_cap_act, g_cap_slot, 0);
+        end_capture();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel")) end_capture();
+    if (g_cap == CAP_NONE) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
+#ifndef __ANDROID__
+const char *const WINDOW_MODES[] = { "Windowed", "Borderless fullscreen", "Exclusive fullscreen" };
+
+struct WinSize { int w, h; const char *tag; };
+const WinSize WIN_SIZES[] = {
+    { 640, 448, "1x, native" }, { 1280, 896, "2x" }, { 1920, 1344, "3x" }, { 2560, 1792, "4x" },
+    { 1280, 720, "720p" }, { 1600, 900, "" }, { 1920, 1080, "1080p" },
+    { 2560, 1440, "1440p" }, { 3840, 2160, "4K" },
+};
+
+void fs_changed() {
+    ps2_ui_shared_changed(ps2_cfg.window_mode == PS2_WIN_EXCLUSIVE ? PS2_CFG_WINDOW : 0);
+}
+
+void resolution_controls() {
+    if (ImGui::Combo("Window mode", &ps2_cfg.window_mode, WINDOW_MODES, 3)) {
+        if (ps2_cfg.window_mode != PS2_WIN_WINDOWED) ps2_cfg.fullscreen_type = ps2_cfg.window_mode;
+        ps2_ui_shared_changed(PS2_CFG_WINDOW);
+    }
+    help("Borderless covers the screen at the desktop resolution and switches instantly. "
+         "Exclusive changes the display mode itself. F11 or Alt+Enter toggles fullscreen "
+         "using whichever of the two you last picked.");
+
+    if (ps2_cfg.window_mode == PS2_WIN_WINDOWED) {
+        char preview[48];
+        snprintf(preview, sizeof preview, "%d x %d", ps2_cfg.window_w, ps2_cfg.window_h);
+        if (ImGui::BeginCombo("Window size", preview)) {
+            for (const WinSize &s : WIN_SIZES) {
+                char label[64];
+                if (s.tag[0]) snprintf(label, sizeof label, "%d x %d  (%s)", s.w, s.h, s.tag);
+                else snprintf(label, sizeof label, "%d x %d", s.w, s.h);
+                bool sel = ps2_cfg.window_w == s.w && ps2_cfg.window_h == s.h;
+                if (ImGui::Selectable(label, sel)) {
+                    ps2_cfg.window_w = s.w;
+                    ps2_cfg.window_h = s.h;
+                    ps2_ui_shared_changed(PS2_CFG_WINDOW);
+                }
+                if (sel) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+        help("The window's size in pixels. Dragging the window edge also works and is remembered.");
+    } else if (ps2_cfg.window_mode == PS2_WIN_EXCLUSIVE) {
+        SDL_DisplayID d = SDL_GetDisplayForWindow(ps2_ui_g_window);
+        char preview[64];
+        if (ps2_cfg.fs_w <= 0) snprintf(preview, sizeof preview, "Desktop resolution");
+        else snprintf(preview, sizeof preview, "%d x %d @ %.0f Hz", ps2_cfg.fs_w, ps2_cfg.fs_h,
+                      (double)ps2_cfg.fs_hz);
+        if (ImGui::BeginCombo("Fullscreen resolution", preview)) {
+            if (ImGui::Selectable("Desktop resolution", ps2_cfg.fs_w <= 0)) {
+                ps2_cfg.fs_w = ps2_cfg.fs_h = 0;
+                ps2_cfg.fs_hz = 0.0f;
+                fs_changed();
+            }
+            int n = 0;
+            SDL_DisplayMode **modes = d ? SDL_GetFullscreenDisplayModes(d, &n) : nullptr;
+            for (int i = 0; modes && i < n; i++) {
+                const SDL_DisplayMode *m = modes[i];
+                if (m->pixel_density != 1.0f) continue;
+                char label[64];
+                snprintf(label, sizeof label, "%d x %d @ %.0f Hz", m->w, m->h, (double)m->refresh_rate);
+                bool sel = ps2_cfg.fs_w == m->w && ps2_cfg.fs_h == m->h
+                        && std::fabs(ps2_cfg.fs_hz - m->refresh_rate) < 0.5f;
+                ImGui::PushID(i);
+                if (ImGui::Selectable(label, sel)) {
+                    ps2_cfg.fs_w = m->w;
+                    ps2_cfg.fs_h = m->h;
+                    ps2_cfg.fs_hz = m->refresh_rate;
+                    fs_changed();
+                }
+                ImGui::PopID();
+            }
+            SDL_free(modes);
+            ImGui::EndCombo();
+        }
+    } else {
+        ImGui::TextDisabled("Borderless fullscreen always runs at the desktop resolution.");
+    }
+}
+
+void tab_quick() {
+    ImGuiStyle &st = ImGui::GetStyle();
+    ImGui::SeparatorText("Graphics quality");
+    float w = (ImGui::GetContentRegionAvail().x - st.ItemSpacing.x * 3.0f) / 4.0f;
+    float h = ImGui::GetFrameHeight() * 2.2f;
+    for (int i = PS2_PRESET_ULTRA; i >= PS2_PRESET_LOW; i--) {
+        bool sel = ps2_cfg.preset == i;
+        if (sel) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.25f, 0.52f, 0.32f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.30f, 0.60f, 0.38f, 1.0f));
+        }
+        if (ImGui::Button(ps2_ui_presets[i].name, ImVec2(w, h))) {
+            ps2_settings_apply_preset(&ps2_cfg, i);
+            ps2_ui_shared_changed(PS2_CFG_SAMPLER);
+        }
+        if (sel) ImGui::PopStyleColor(2);
+        ImGui::SetItemTooltip("%s", ps2_ui_presets[i].blurb);
+        if (i > PS2_PRESET_LOW) ImGui::SameLine();
+    }
+    if (ps2_cfg.preset == PS2_PRESET_CUSTOM)
+        ImGui::TextWrapped("Custom: options have been changed individually on the other tabs.");
+    else
+        ImGui::TextWrapped("%s: %s", ps2_ui_presets[ps2_cfg.preset].name, ps2_ui_presets[ps2_cfg.preset].blurb);
+    ps2_ui_shared_internal_res_status();
+
+    ImGui::SeparatorText("Display");
+    resolution_controls();
+    ps2_ui_shared_aspect_controls();
+    ps2_ui_shared_widescreen_control();
+    ps2_ui_shared_present_controls();
+    bool fps = ps2_cfg.show_fps != 0;
+    if (ImGui::Checkbox("Show FPS counter", &fps)) { ps2_cfg.show_fps = fps; ps2_ui_shared_changed(0); }
+
+    ImGui::SeparatorText("Controls");
+    if (ImGui::Button("Keyboard bindings")) g_want_tab = TAB_KEYBOARD;
+    ImGui::SameLine();
+    if (ImGui::Button("Controller bindings")) g_want_tab = TAB_CONTROLLER;
+    ImGui::SameLine();
+    if (ImGui::Button("Dead zones")) g_want_tab = TAB_ANALOG;
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    if (ImGui::Button("Reset all settings to defaults")) ImGui::OpenPopup("Reset all settings?");
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Reset all settings?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("Graphics, display, bindings and dead zones all return to their defaults.");
+        if (ImGui::Button("Reset", ImVec2(ImGui::GetFontSize() * 7.0f, 0.0f))) {
+            ps2_settings_defaults(&ps2_cfg);
+            ps2_ui_shared_changed(PS2_CFG_SWAPCHAIN | PS2_CFG_WINDOW | PS2_CFG_SAMPLER | PS2_CFG_FPS);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(ImGui::GetFontSize() * 7.0f, 0.0f))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+}
+
+void tab_display() {
+    ImGui::SeparatorText("Window");
+    resolution_controls();
+
+    ImGui::SeparatorText("Picture");
+    ps2_ui_shared_aspect_controls();
+    ps2_ui_shared_widescreen_control();
+    bool is = ps2_cfg.integer_scale != 0;
+    if (ImGui::Checkbox("Integer scaling", &is)) { ps2_cfg.integer_scale = is; ps2_ui_shared_changed(0); }
+    help("Scale only by whole multiples of the game's 448 lines.");
+    static const char *const SCALE[] = {
+        "Nearest - blocky, exact pixels", "Bilinear - smooth", "Sharp bilinear - crisp, even pixels",
+    };
+    if (ImGui::Combo("Scaling filter", &ps2_cfg.scale_filter, SCALE, 3)) ps2_ui_shared_gfx_changed(0);
+
+    ImGui::SeparatorText("Presentation");
+    ps2_ui_shared_present_controls();
+
+    ImGui::SeparatorText("Interface");
+    bool fps = ps2_cfg.show_fps != 0;
+    if (ImGui::Checkbox("Show FPS counter", &fps)) { ps2_cfg.show_fps = fps; ps2_ui_shared_changed(0); }
+    if (ImGui::SliderFloat("Menu text size", &ps2_cfg.ui_scale, 0.75f, 2.0f, "%.2fx")) ps2_ui_shared_changed(0);
+
+    ImGui::SeparatorText("Touch Overlay");
+    bool touch_on = ps2_touch_enabled() != 0;
+    if (ImGui::Checkbox("Enable on-screen touch controls", &touch_on))
+        ps2_touch_set_enabled(touch_on ? 1 : 0);
+    float touch_alpha = ps2_touch_opacity();
+    if (ImGui::SliderFloat("Touch opacity", &touch_alpha, 0.15f, 0.95f, "%.2f"))
+        ps2_touch_set_opacity(touch_alpha);
+    if (ImGui::Button("Configure Touch Layout"))
+        ps2_touch_editor_enter();
+}
+
+void tab_rendering() {
+    ImGui::SeparatorText("Resolution");
+    ps2_ui_shared_internal_res_control();
+
+    ImGui::SeparatorText("Textures");
+    static const char *const TF[] = {
+        "As the game requests (accurate)", "Force nearest (pixelated)", "Force bilinear (smooth)",
+    };
+    if (ImGui::Combo("Texture filtering", &ps2_cfg.tex_filter, TF, 3)) ps2_ui_shared_gfx_changed(0);
+
+    static const int AF_VALUES[] = { 0, 2, 4, 8, 16 };
+    static const char *const AF[] = { "Off", "2x", "4x", "8x", "16x" };
+    int idx = 0;
+    for (int i = 0; i < 5; i++)
+        if (AF_VALUES[i] == ps2_cfg.anisotropy) idx = i;
+    bool unsupported = ps2_ui_g_max_aniso < 2.0f;
+    if (unsupported) ImGui::BeginDisabled();
+    if (ImGui::BeginCombo("Anisotropic filtering", AF[idx])) {
+        for (int i = 0; i < 5; i++) {
+            if (AF_VALUES[i] > 0 && (float)AF_VALUES[i] > ps2_ui_g_max_aniso) continue;
+            if (ImGui::Selectable(AF[i], i == idx)) {
+                ps2_cfg.anisotropy = AF_VALUES[i];
+                ps2_ui_shared_gfx_changed(PS2_CFG_SAMPLER);
+            }
+        }
+        ImGui::EndCombo();
+    }
+    if (unsupported) ImGui::EndDisabled();
+    env_note("PS2_NO_MIP", "turns the game's mipmaps off, which garbles distant terrain");
+
+    ImGui::SeparatorText("Frames");
+    bool di = ps2_cfg.deinterlace != 0;
+    if (ImGui::Checkbox("Deinterlace", &di)) { ps2_cfg.deinterlace = di; ps2_ui_shared_gfx_changed(0); }
+}
+
+void tab_post() {
+    ImGui::SeparatorText("Anti-aliasing and sharpness");
+    bool fx = ps2_cfg.fxaa != 0;
+    if (ImGui::Checkbox("FXAA", &fx)) { ps2_cfg.fxaa = fx; ps2_ui_shared_gfx_changed(0); }
+    if (ImGui::SliderFloat("Sharpening", &ps2_cfg.sharpen, 0.0f, 1.0f, "%.2f")) ps2_ui_shared_gfx_changed(0);
+
+    ImGui::SeparatorText("Colour");
+    bool c = false;
+    c |= ImGui::SliderFloat("Brightness", &ps2_cfg.brightness, -0.5f, 0.5f, "%+.2f");
+    c |= ImGui::SliderFloat("Contrast", &ps2_cfg.contrast, 0.5f, 1.5f, "%.2f");
+    c |= ImGui::SliderFloat("Gamma", &ps2_cfg.gamma, 0.5f, 2.0f, "%.2f");
+    c |= ImGui::SliderFloat("Saturation", &ps2_cfg.saturation, 0.0f, 2.0f, "%.2f");
+    if (c) ps2_ui_shared_changed(0);
+    if (ImGui::Button("Reset colour")) {
+        ps2_cfg.brightness = 0.0f;
+        ps2_cfg.contrast = 1.0f;
+        ps2_cfg.gamma = 1.0f;
+        ps2_cfg.saturation = 1.0f;
+        ps2_ui_shared_changed(0);
+    }
+}
+
+void tab_keyboard() {
+    ImGui::TextWrapped("Click a binding, then press the key you want. Esc cancels; Backspace or a "
+                       "right-click clears it.");
+    if (ImGui::Button("Reset keyboard to defaults")) {
+        ps2_settings_default_bindings(&ps2_cfg, 1, 0);
+        ps2_ui_shared_changed(0);
+    }
+    ps2_ui_shared_binding_table(false);
+}
+
+void tab_controller() {
+    SDL_Gamepad *cur = ps2_video_gamepad();
+    int n = 0;
+    SDL_JoystickID *ids = SDL_GetGamepads(&n);
+    const char *preview = cur ? SDL_GetGamepadName(cur) : "No controller connected";
+    if (!preview) preview = "Controller";
+    if (ImGui::BeginCombo("Controller", preview)) {
+        for (int i = 0; ids && i < n; i++) {
+            const char *name = SDL_GetGamepadNameForID(ids[i]);
+            char label[192];
+            snprintf(label, sizeof label, "%s##%u", name ? name : "Controller", (unsigned)ids[i]);
+            bool sel = cur && SDL_GetGamepadID(cur) == ids[i];
+            if (ImGui::Selectable(label, sel)) ps2_video_select_gamepad(ids[i]);
+        }
+        ImGui::EndCombo();
+    }
+    SDL_free(ids);
+    bool block = ps2_cfg.block_input_in_menu != 0;
+    if (ImGui::Checkbox("Hold the game's controls while this menu is open", &block)) {
+        ps2_cfg.block_input_in_menu = block;
+        ps2_ui_shared_changed(0);
+    }
+    if (ImGui::Button("Reset controller to defaults")) {
+        ps2_settings_default_bindings(&ps2_cfg, 0, 1);
+        ps2_ui_shared_changed(0);
+    }
+    ps2_ui_shared_binding_table(true);
+}
+
+void tab_analog() {
+    static const char *const INVERT[] = {
+        "Not inverted", "Invert left/right", "Invert up/down", "Invert left/right + up/down",
+    };
+    bool ch = false;
+    ch |= ps2_ui_shared_slider_pct("Analog dead zone", &ps2_cfg.deadzone, 0.0f, 1.0f);
+    ch |= ps2_ui_shared_slider_pct("Analog sensitivity", &ps2_cfg.axis_scale, 0.01f, 2.0f);
+    ch |= ps2_ui_shared_slider_pct("Button / trigger dead zone", &ps2_cfg.button_deadzone, 0.0f, 1.0f);
+    ch |= ImGui::Combo("Invert left stick", &ps2_cfg.invert[0], INVERT, 4);
+    ch |= ImGui::Combo("Invert right stick", &ps2_cfg.invert[1], INVERT, 4);
+    if (ImGui::Button("Reset to PCSX2 defaults")) {
+        ps2_settings d;
+        ps2_settings_defaults(&d);
+        ps2_cfg.deadzone = d.deadzone;
+        ps2_cfg.axis_scale = d.axis_scale;
+        ps2_cfg.button_deadzone = d.button_deadzone;
+        ps2_cfg.invert[0] = d.invert[0];
+        ps2_cfg.invert[1] = d.invert[1];
+        ch = true;
+    }
+    if (ch) ps2_ui_shared_changed(0);
+
+    float view = ImGui::GetFontSize() * 11.0f;
+    if (ImGui::BeginTable("sticks", 2, ImGuiTableFlags_SizingFixedFit)) {
+        for (int s = 0; s < 2; s++) {
+            ImGui::TableNextColumn();
+            ImGui::PushID(s);
+            ImGui::TextUnformatted(s ? "Right stick" : "Left stick");
+            ps2_ui_shared_stick_view(s, view);
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+
+    if (SDL_Gamepad *g = ps2_video_gamepad()) {
+        ImGui::SeparatorText("Triggers");
+        for (int t = 0; t < 2; t++) {
+            int raw = SDL_GetGamepadAxis(g, t ? SDL_GAMEPAD_AXIS_RIGHT_TRIGGER
+                                              : SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
+            float v = ps2_pad_axis_value(raw, 1);
+            unsigned char pressure;
+            int held = ps2_pad_trigger(ps2_cfg.button_deadzone, v, &pressure);
+            char overlay[48];
+            snprintf(overlay, sizeof overlay, "%s raw %.0f%%  %s, pressure %u", t ? "R2" : "L2",
+                     (double)(v * 100.0f), held ? "held" : "released", (unsigned)pressure);
+            ImGui::ProgressBar(v, ImVec2(-FLT_MIN, 0.0f), overlay);
+        }
+    }
+}
+
+void draw_menu() {
+    ImGuiIO &io = ImGui::GetIO();
+    float s = ps2_ui_g_dpi * ps2_cfg.ui_scale;
+    ImVec2 size(std::fmin(io.DisplaySize.x * 0.94f, 880.0f * s),
+                std::fmin(io.DisplaySize.y * 0.92f, 700.0f * s));
+    ImGui::SetNextWindowSize(size, ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(io.DisplaySize * 0.5f, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    bool open = true;
+    if (ImGui::Begin("Ace Combat 5 - Settings###ps2settings", &open, ImGuiWindowFlags_NoCollapse)) {
+        float footer = ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y * 2.0f;
+        if (ImGui::BeginTabBar("tabs")) {
+            static const char *const TABS[] = {
+                "Quick", "Display", "Rendering", "Post-processing",
+                "Keyboard", "Controller", "Analog & dead zones",
+            };
+            static void (*const PAGES[])() = {
+                tab_quick, tab_display, tab_rendering, tab_post,
+                tab_keyboard, tab_controller, tab_analog,
+            };
+            for (int i = 0; i < 7; i++) {
+                ImGuiTabItemFlags f = g_want_tab == i ? ImGuiTabItemFlags_SetSelected : 0;
+                if (ImGui::BeginTabItem(TABS[i], nullptr, f)) {
+                    if (ImGui::BeginChild("page", ImVec2(0.0f, -footer))) PAGES[i]();
+                    ImGui::EndChild();
+                    ImGui::EndTabItem();
+                }
+            }
+            g_want_tab = TAB_NONE;
+            ImGui::EndTabBar();
+        }
+        ImGui::Separator();
+        ImGui::TextDisabled("F4 or Esc closes  |  F11 or Alt+Enter toggles fullscreen  |  %s",
+                            ps2_settings_path());
+    }
+    ImGui::End();
+    if (!open) ps2_ui_set_visible(0);
+}
+#endif
+
+void draw_fps() {
+    ImGuiIO &io = ImGui::GetIO();
+#ifdef __ANDROID__
+    float fx = 0.0f, fy = 0.0f, fpivot = 0.5f;
+    ps2_touch_fps_anchor(&fx, &fy, &fpivot);
+    ImGui::SetNextWindowPos(ImVec2(fx, fy), ImGuiCond_Always, ImVec2(fpivot, 0.0f));
+    ImGui::SetNextWindowBgAlpha(0.42f);
+#else
+    ImGui::SetNextWindowPos(ImVec2(10.0f * ps2_ui_g_dpi, 10.0f * ps2_ui_g_dpi), ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.45f);
+#endif
+    const ImGuiWindowFlags f = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize
+                             | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing
+                             | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoMove;
+    if (ImGui::Begin("##fps", nullptr, f))
+        ImGui::Text("%.0f FPS  %.1f ms", (double)io.Framerate,
+                    io.Framerate > 0.0f ? 1000.0 / (double)io.Framerate : 0.0);
+    ImGui::End();
+}
+
+void draw_setup_overlay(const ps2_ui_viewport &vp) {
+    float dpi = vp.dpi > 0.2f ? vp.dpi : 1.0f;
+    float s = dpi * ps2_cfg.ui_scale;
+    float safe_x0 = vp.x + vp.safe_l;
+    float safe_y0 = vp.y + vp.safe_t;
+    float safe_w = std::max(220.0f * dpi, vp.w - vp.safe_l - vp.safe_r);
+    float safe_h = std::max(200.0f * dpi, vp.h - vp.safe_t - vp.safe_b);
+
+    ImVec2 size(std::fmin(safe_w * 0.92f, 700.0f * dpi),
+                std::fmin(safe_h * 0.86f, 400.0f * dpi));
+    ImGui::SetNextWindowSize(size, ImGuiCond_Always);
+    ImGui::SetNextWindowPos(ImVec2(safe_x0 + safe_w * 0.5f, safe_y0 + safe_h * 0.5f),
+                            ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    const ImGuiWindowFlags f = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize
+                             | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
+    if (ImGui::Begin("Ace Combat 5 - Android Port", nullptr, f)) {
+        const char *msg = ps2_android_setup_msg();
+        if (msg && *msg) {
+            ImGui::TextColored(WARN, "%s", msg);
+            ImGui::Spacing();
+        }
+        ImGui::SeparatorText("Game Files");
+        ImGui::TextWrapped("App storage folder: %s", ps2_android_external_dir());
+        ImGui::BulletText("Copy Ace Combat 5 (SLUS-20851) US ISO as 'ac5.iso' into that folder.");
+        ImGui::BulletText("Or place extracted disc files in '<folder>/disc/SYSTEM.CNF'.");
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+        float btn_h = std::max(ImGui::GetFrameHeight() * 1.6f, 38.0f * dpi);
+        float avail = ImGui::GetContentRegionAvail().x;
+        if (vp.dp_w < 460.0f) {
+            if (ImGui::Button("Re-scan Storage", ImVec2(-FLT_MIN, btn_h))) {
+                ps2_android_request_rescan();
+            }
+            if (ImGui::Button("Open Settings", ImVec2(-FLT_MIN, btn_h))) {
+                ps2_ui_set_visible(1);
+            }
+        } else {
+            float bw = std::min((avail - ImGui::GetStyle().ItemSpacing.x) * 0.5f, 220.0f * s);
+            if (ImGui::Button("Re-scan Storage", ImVec2(bw, btn_h))) {
+                ps2_android_request_rescan();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Open Settings", ImVec2(bw, btn_h))) {
+                ps2_ui_set_visible(1);
+            }
+        }
+    }
+    ImGui::End();
+}
+
+} /* namespace */
+
+/* Shared widget helpers used by both Desktop & Mobile tabs */
+void ps2_ui_shared_changed(int dirty) {
+    ps2_settings_touch(dirty | PS2_CFG_SAVE);
+}
+
+void ps2_ui_shared_gfx_changed(int dirty) {
+    ps2_cfg.preset = ps2_settings_preset_matches(&ps2_cfg);
+    ps2_ui_shared_changed(dirty);
+}
+
+bool ps2_ui_shared_slider_pct(const char *label, float *v, float lo, float hi) {
+    float pct = *v * 100.0f;
+#ifdef __ANDROID__
+    ImGui::TextUnformatted(label);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    char id[96];
+    snprintf(id, sizeof id, "##%s", label);
+    if (ImGui::SliderFloat(id, &pct, lo * 100.0f, hi * 100.0f, "%.1f%%")) {
+        *v = pct / 100.0f;
+        return true;
+    }
+#else
+    if (ImGui::SliderFloat(label, &pct, lo * 100.0f, hi * 100.0f, "%.1f%%")) {
+        *v = pct / 100.0f;
+        return true;
+    }
+#endif
+    return false;
+}
+
+static const char *const ASPECTS[] = {
+    "Stretch to fill the window", "Auto (4:3, or 16:9 with widescreen)", "4:3", "16:9", "Custom",
+};
+
+void ps2_ui_shared_aspect_controls(void) {
+#ifdef __ANDROID__
+    ImGui::TextUnformatted("Aspect Ratio");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::Combo("##aspect", &ps2_cfg.aspect, ASPECTS, 5)) ps2_ui_shared_changed(0);
+#else
+    if (ImGui::Combo("Aspect ratio", &ps2_cfg.aspect, ASPECTS, 5)) ps2_ui_shared_changed(0);
+#endif
+    help("The shape of the picture inside the window. Auto keeps the PS2's 4:3 picture "
+         "undistorted and becomes 16:9 when the widescreen patch is on.");
+    env_note("PS2_ASPECT", "overrides the aspect ratio");
+    if (ps2_cfg.aspect == PS2_ASPECT_CUSTOM) {
+#ifdef __ANDROID__
+        ImGui::TextUnformatted("Custom Ratio");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::SliderFloat("##custom_ratio", &ps2_cfg.aspect_custom, 1.0f, 3.0f, "%.3f : 1"))
+            ps2_ui_shared_changed(0);
+#else
+        if (ImGui::SliderFloat("Custom ratio", &ps2_cfg.aspect_custom, 1.0f, 3.0f, "%.3f : 1"))
+            ps2_ui_shared_changed(0);
+#endif
+    }
+}
+
+void ps2_ui_shared_widescreen_control(void) {
+    bool ws = ps2_cfg.widescreen != 0;
+    if (ImGui::Checkbox("Widescreen (16:9)", &ws)) {
+        ps2_cfg.widescreen = ws;
+        if (ws && ps2_cfg.aspect == PS2_ASPECT_4_3) ps2_cfg.aspect = PS2_ASPECT_AUTO;
+        ps2_ui_shared_changed(0);
+    }
+    help("Applies the 16:9 patch (by nemesis2000) to the game camera for true wide FOV.");
+    if (ws) {
+        static const char *const HUD_LAYOUTS[] = { "Stretched with the picture",
+                                                   "4:3 in the centre" };
+#ifdef __ANDROID__
+        ImGui::TextUnformatted("HUD Layout");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::Combo("##hud_layout", &ps2_cfg.hud_layout, HUD_LAYOUTS, 2)) ps2_ui_shared_changed(0);
+#else
+        if (ImGui::Combo("HUD layout", &ps2_cfg.hud_layout, HUD_LAYOUTS, 2)) ps2_ui_shared_changed(0);
+#endif
+    }
+    if (ws && ps2_cfg.aspect == PS2_ASPECT_STRETCH && ps2_ui_g_window) {
+        int w = 0, h = 0;
+        SDL_GetWindowSizeInPixels(ps2_ui_g_window, &w, &h);
+        if (h > 0 && std::fabs((float)w / (float)h - 16.0f / 9.0f) > 0.05f)
+            ImGui::TextColored(WARN, "This screen is not 16:9, so Stretch distorts the picture. Pick Auto.");
+    }
+}
+
+static const char *const PRESENT_MODES[] = {
+    "Mailbox - low latency, no tearing", "VSync (FIFO)",
+    "Immediate - tearing, lowest latency", "Adaptive VSync (FIFO relaxed)",
+};
+
+void ps2_ui_shared_present_controls(void) {
+#ifdef __ANDROID__
+    ImGui::TextUnformatted("Presentation Mode");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::Combo("##present", &ps2_cfg.present_mode, PRESENT_MODES, 4))
+        ps2_ui_shared_changed(PS2_CFG_SWAPCHAIN);
+#else
+    if (ImGui::Combo("Presentation", &ps2_cfg.present_mode, PRESENT_MODES, 4))
+        ps2_ui_shared_changed(PS2_CFG_SWAPCHAIN);
+#endif
+    help("Controls how frames reach the screen; unsupported modes fall back to VSync.");
+    env_note("PS2_PRESENT_MODE", "overrides the presentation mode");
+    bool lim = ps2_cfg.fps_limit > 0;
+    if (ImGui::Checkbox("Limit frame rate", &lim)) {
+        ps2_cfg.fps_limit = lim ? 60 : 0;
+        ps2_ui_shared_changed(PS2_CFG_FPS);
+    }
+    if (lim) {
+#ifdef __ANDROID__
+        ImGui::SetNextItemWidth(-FLT_MIN);
+#else
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
+#endif
+        if (ImGui::SliderInt("##fpslimit", &ps2_cfg.fps_limit, 20, 240, "%d FPS"))
+            ps2_ui_shared_changed(PS2_CFG_FPS);
+    }
+    env_note("PS2_FPS_CAP", "overrides the frame-rate limit");
+}
+
+void ps2_ui_shared_internal_res_status(void) {
+    ps2_render_info ri;
+    ps2_video_render_info(&ri);
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("Drawing at %u x %u (%ux the PS2's %u x %u), about %.0f MB VRAM.",
+                       ri.guest_w * ri.scale, ri.guest_h * ri.scale, ri.scale,
+                       ri.guest_w, ri.guest_h,
+                       (double)(ri.bytes_at_1x * ri.scale * ri.scale) / (1024.0 * 1024.0));
+    ImGui::PopStyleColor();
+    if (ri.failed_scale)
+        ImGui::TextColored(WARN, "%ux did not fit in video memory, staying at %ux.",
+                           ri.failed_scale, ri.scale);
+}
+
+void ps2_ui_shared_internal_res_control(void) {
+    ps2_render_info ri;
+    ps2_video_render_info(&ri);
+    static const int VALUES[] = { 0, 1, 2, 3, 4, 5, 6, 8 };
+    auto label = [&ri](int v, char *buf, size_t n) {
+        double mb = (double)(ri.bytes_at_1x * (uint64_t)(v * v)) / (1024.0 * 1024.0);
+        if (v <= 0)
+            snprintf(buf, n, "Auto - match screen (%ux now)",
+                     ri.auto_scale < ri.max_scale ? ri.auto_scale : ri.max_scale);
+        else if (v == 1)
+            snprintf(buf, n, "Native - %u x %u", ri.guest_w, ri.guest_h);
+        else
+            snprintf(buf, n, "%dx - %u x %u  (~%.0f MB)", v, ri.guest_w * v, ri.guest_h * v, mb);
+    };
+    char preview[96];
+    label(ps2_cfg.internal_res, preview, sizeof preview);
+#ifdef __ANDROID__
+    ImGui::TextUnformatted("Internal Resolution");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    const char *combo_id = "##internal_res";
+#else
+    const char *combo_id = "Internal resolution";
+#endif
+    if (ImGui::BeginCombo(combo_id, preview)) {
+        for (int v : VALUES) {
+            char buf[96];
+            label(v, buf, sizeof buf);
+            bool too_big = v > (int)ri.max_scale;
+            if (too_big) ImGui::BeginDisabled();
+            if (ImGui::Selectable(buf, ps2_cfg.internal_res == v)) {
+                ps2_cfg.internal_res = v;
+                ps2_ui_shared_gfx_changed(0);
+            }
+            if (too_big) ImGui::EndDisabled();
+        }
+        ImGui::EndCombo();
+    }
+    env_note("PS2_UPSCALE", "overrides the internal resolution");
+    ps2_ui_shared_internal_res_status();
+}
+
+void ps2_ui_shared_stick_view(int s, float size) {
+    SDL_Gamepad *g = ps2_video_gamepad();
+    int ax = 0, ay = 0;
+    if (g) {
+        ax = SDL_GetGamepadAxis(g, s ? SDL_GAMEPAD_AXIS_RIGHTX : SDL_GAMEPAD_AXIS_LEFTX);
+        ay = SDL_GetGamepadAxis(g, s ? SDL_GAMEPAD_AXIS_RIGHTY : SDL_GAMEPAD_AXIS_LEFTY);
+    }
+    const float v[4] = { ps2_pad_axis_value(ay, 0), ps2_pad_axis_value(ay, 1),
+                         ps2_pad_axis_value(ax, 0), ps2_pad_axis_value(ax, 1) };
+    unsigned char bx, by;
+    ps2_pad_stick(ps2_cfg.deadzone, ps2_cfg.axis_scale, ps2_cfg.invert[s], v, &bx, &by);
+    float rx = v[3] - v[2], ry = v[1] - v[0];
+    float ox = bx < 127 ? -(127 - bx) / 127.0f : (bx - 127) / 128.0f;
+    float oy = by < 127 ? -(127 - by) / 127.0f : (by - 127) / 128.0f;
+
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(size, size));
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    float r = size * 0.5f - 4.0f;
+    ImVec2 ctr = p + ImVec2(size * 0.5f, size * 0.5f);
+    dl->AddRectFilled(p, p + ImVec2(size, size), IM_COL32(18, 24, 22, 255), 6.0f);
+    float scale = ps2_cfg.axis_scale > 0.01f ? ps2_cfg.axis_scale : 0.01f;
+    float dzr = ps2_cfg.deadzone / scale;
+    if (dzr > 0.0f)
+        dl->AddCircleFilled(ctr, r * (dzr < 1.0f ? dzr : 1.0f), IM_COL32(190, 70, 70, 80), 48);
+    dl->AddLine(ctr - ImVec2(r, 0.0f), ctr + ImVec2(r, 0.0f), IM_COL32(60, 72, 66, 255));
+    dl->AddLine(ctr - ImVec2(0.0f, r), ctr + ImVec2(0.0f, r), IM_COL32(60, 72, 66, 255));
+    dl->AddCircle(ctr, r, IM_COL32(130, 150, 140, 255), 64, 1.5f);
+    if (scale > 1.0f) dl->AddCircle(ctr, r / scale, IM_COL32(100, 120, 110, 200), 64, 1.0f);
+    dl->AddCircleFilled(ctr + ImVec2(rx * r, ry * r), 4.0f, IM_COL32(210, 210, 210, 220));
+    dl->AddCircleFilled(ctr + ImVec2(ox * r, oy * r), 5.5f, IM_COL32(100, 235, 130, 255));
+    ImGui::Text("X %3u  Y %3u", (unsigned)bx, (unsigned)by);
+}
+
+void ps2_ui_shared_binding_table(bool pad) {
     const ImGuiTableFlags tf = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH
                              | ImGuiTableFlags_SizingStretchProp;
     for (const Group &grp : GROUPS) {
@@ -251,609 +931,57 @@ void binding_table(bool pad) {
     }
 }
 
-void draw_capture_popup() {
-    const char *id = "Rebind###capture";
-    bool open = ImGui::IsPopupOpen(id);
-    if (g_cap == CAP_NONE && !open) return;
-    if (g_cap != CAP_NONE && !open) ImGui::OpenPopup(id);
-    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always,
-                            ImVec2(0.5f, 0.5f));
-    if (!ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_AlwaysAutoResize
-                                | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings))
-        return;
-    if (g_cap == CAP_NONE) {
-        ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
-        return;
+void ps2_ui_get_viewport(ps2_ui_viewport *out) {
+    if (!out) return;
+#ifdef __ANDROID__
+    ps2_ui_mobile_compute_viewport(out);
+#else
+    float w = 1280.0f, h = 720.0f;
+    if (ImGui::GetCurrentContext()) {
+        ImVec2 ds = ImGui::GetIO().DisplaySize;
+        if (ds.x > 1.0f && ds.y > 1.0f) { w = ds.x; h = ds.y; }
     }
-    ImGui::Text("%s  (%s)", ps2_action_name(g_cap_act), g_cap_slot ? "secondary" : "primary");
-    ImGui::Spacing();
-    ImGui::TextColored(ACCENT, "%s", g_cap == CAP_KEY
-                       ? "Press a key..."
-                       : "Press a button, or push a stick or trigger...");
-    if (!g_cap_armed) ImGui::TextDisabled("Release all keys and buttons first.");
-    ImGui::TextDisabled("Esc cancels, Backspace clears.");
-    ImGui::Spacing();
-    if (ImGui::Button("Clear binding")) {
-        if (g_cap == CAP_KEY) bind_key(g_cap_act, g_cap_slot, 0);
-        else bind_pad(g_cap_act, g_cap_slot, 0);
-        end_capture();
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Cancel")) end_capture();
-    if (g_cap == CAP_NONE) ImGui::CloseCurrentPopup();
-    ImGui::EndPopup();
+    out->x = 0.0f;
+    out->y = 0.0f;
+    out->w = w;
+    out->h = h;
+    out->dpi = ps2_ui_g_dpi;
+    out->dp_w = w / (ps2_ui_g_dpi > 0.1f ? ps2_ui_g_dpi : 1.0f);
+    out->dp_h = h / (ps2_ui_g_dpi > 0.1f ? ps2_ui_g_dpi : 1.0f);
+    out->safe_l = out->safe_t = out->safe_r = out->safe_b = 0.0f;
+    out->breakpoint = PS2_UI_BP_TABLET;
+    out->simulated = 0;
+    std::snprintf(out->label, sizeof(out->label), "%.0fx%.0f", (double)w, (double)h);
+#endif
 }
 
-const char *const WINDOW_MODES[] = { "Windowed", "Borderless fullscreen", "Exclusive fullscreen" };
-
-struct WinSize { int w, h; const char *tag; };
-const WinSize WIN_SIZES[] = {
-    { 640, 448, "1x, native" }, { 1280, 896, "2x" }, { 1920, 1344, "3x" }, { 2560, 1792, "4x" },
-    { 1280, 720, "720p" }, { 1600, 900, "" }, { 1920, 1080, "1080p" },
-    { 2560, 1440, "1440p" }, { 3840, 2160, "4K" },
-};
-
-void fs_changed() {
-    changed(ps2_cfg.window_mode == PS2_WIN_EXCLUSIVE ? PS2_CFG_WINDOW : 0);
+ps2_ui_mode ps2_ui_get_mode(void) {
+    if (!g_init) return PS2_UI_MODE_GAME;
+    if (ps2_touch_editor_active()) return PS2_UI_MODE_TOUCH_EDITOR;
+    if (g_visible) return PS2_UI_MODE_SETTINGS;
+    if (ps2_android_waiting_for_disc()) return PS2_UI_MODE_SETUP;
+    return PS2_UI_MODE_GAME;
 }
 
-void resolution_controls() {
-    if (ImGui::Combo("Window mode", &ps2_cfg.window_mode, WINDOW_MODES, 3)) {
-        if (ps2_cfg.window_mode != PS2_WIN_WINDOWED) ps2_cfg.fullscreen_type = ps2_cfg.window_mode;
-        changed(PS2_CFG_WINDOW);
-    }
-    help("Borderless covers the screen at the desktop resolution and switches instantly. "
-         "Exclusive changes the display mode itself. F11 or Alt+Enter toggles fullscreen "
-         "using whichever of the two you last picked.");
-
-    if (ps2_cfg.window_mode == PS2_WIN_WINDOWED) {
-        char preview[48];
-        snprintf(preview, sizeof preview, "%d x %d", ps2_cfg.window_w, ps2_cfg.window_h);
-        if (ImGui::BeginCombo("Window size", preview)) {
-            for (const WinSize &s : WIN_SIZES) {
-                char label[64];
-                if (s.tag[0]) snprintf(label, sizeof label, "%d x %d  (%s)", s.w, s.h, s.tag);
-                else snprintf(label, sizeof label, "%d x %d", s.w, s.h);
-                bool sel = ps2_cfg.window_w == s.w && ps2_cfg.window_h == s.h;
-                if (ImGui::Selectable(label, sel)) {
-                    ps2_cfg.window_w = s.w;
-                    ps2_cfg.window_h = s.h;
-                    changed(PS2_CFG_WINDOW);
-                }
-                if (sel) ImGui::SetItemDefaultFocus();
-            }
-            ImGui::EndCombo();
-        }
-        help("The window's size in pixels. Dragging the window edge also works and is remembered.");
-    } else if (ps2_cfg.window_mode == PS2_WIN_EXCLUSIVE) {
-        SDL_DisplayID d = SDL_GetDisplayForWindow(g_window);
-        char preview[64];
-        if (ps2_cfg.fs_w <= 0) snprintf(preview, sizeof preview, "Desktop resolution");
-        else snprintf(preview, sizeof preview, "%d x %d @ %.0f Hz", ps2_cfg.fs_w, ps2_cfg.fs_h,
-                      (double)ps2_cfg.fs_hz);
-        if (ImGui::BeginCombo("Fullscreen resolution", preview)) {
-            if (ImGui::Selectable("Desktop resolution", ps2_cfg.fs_w <= 0)) {
-                ps2_cfg.fs_w = ps2_cfg.fs_h = 0;
-                ps2_cfg.fs_hz = 0.0f;
-                fs_changed();
-            }
-            int n = 0;
-            SDL_DisplayMode **modes = d ? SDL_GetFullscreenDisplayModes(d, &n) : nullptr;
-            for (int i = 0; modes && i < n; i++) {
-                const SDL_DisplayMode *m = modes[i];
-                if (m->pixel_density != 1.0f) continue;
-                char label[64];
-                snprintf(label, sizeof label, "%d x %d @ %.0f Hz", m->w, m->h, (double)m->refresh_rate);
-                bool sel = ps2_cfg.fs_w == m->w && ps2_cfg.fs_h == m->h
-                        && std::fabs(ps2_cfg.fs_hz - m->refresh_rate) < 0.5f;
-                ImGui::PushID(i);
-                if (ImGui::Selectable(label, sel)) {
-                    ps2_cfg.fs_w = m->w;
-                    ps2_cfg.fs_h = m->h;
-                    ps2_cfg.fs_hz = m->refresh_rate;
-                    fs_changed();
-                }
-                ImGui::PopID();
-            }
-            SDL_free(modes);
-            ImGui::EndCombo();
-        }
+void ps2_ui_set_mode(ps2_ui_mode mode) {
+    if (!g_init) return;
+    if (mode == PS2_UI_MODE_TOUCH_EDITOR) {
+        ps2_ui_set_visible(0);
+        ps2_touch_editor_enter();
+    } else if (mode == PS2_UI_MODE_SETTINGS) {
+        if (ps2_touch_editor_active()) ps2_touch_editor_exit(0);
+        ps2_ui_set_visible(1);
     } else {
-        ImGui::TextDisabled("Borderless fullscreen always runs at the desktop resolution.");
+        if (ps2_touch_editor_active()) ps2_touch_editor_exit(0);
+        ps2_ui_set_visible(0);
     }
 }
 
-const char *const ASPECTS[] = {
-    "Stretch to fill the window", "Auto (4:3, or 16:9 with widescreen)", "4:3", "16:9", "Custom",
-};
-
-void aspect_controls() {
-    if (ImGui::Combo("Aspect ratio", &ps2_cfg.aspect, ASPECTS, 5)) changed(0);
-    help("The shape of the picture inside the window. Auto keeps the PS2's 4:3 picture "
-         "undistorted and becomes 16:9 when the widescreen patch is on. Stretch fills the "
-         "window whatever its shape, which is how the runtime always behaved.");
-    env_note("PS2_ASPECT", "overrides the aspect ratio");
-    if (ps2_cfg.aspect == PS2_ASPECT_CUSTOM
-        && ImGui::SliderFloat("Custom ratio", &ps2_cfg.aspect_custom, 1.0f, 3.0f, "%.3f : 1"))
-        changed(0);
-}
-
-void widescreen_control() {
-    bool ws = ps2_cfg.widescreen != 0;
-    if (ImGui::Checkbox("Widescreen (16:9)", &ws)) {
-        ps2_cfg.widescreen = ws;
-        if (ws && ps2_cfg.aspect == PS2_ASPECT_4_3) ps2_cfg.aspect = PS2_ASPECT_AUTO;
-        changed(0);
-    }
-    help("Applies the 16:9 patch from PCSX2's patch database (by nemesis2000) to the game's "
-         "own camera, so the 3D view really is wider instead of stretched. Use Auto or 16:9 "
-         "aspect with it.");
-    if (ws) {
-        static const char *const HUD_LAYOUTS[] = { "Stretched with the picture",
-                                                   "4:3 in the centre" };
-        if (ImGui::Combo("HUD layout", &ps2_cfg.hud_layout, HUD_LAYOUTS, 2)) changed(0);
-        help("The game's HUD is laid out for 4:3. Centred draws the screen-fixed parts -- "
-             "tapes, readouts, radar, captions -- at their own proportions in the middle of "
-             "the screen; markers placed on things in the world stay on them. Needs the "
-             "native 2D layer (on unless PS2_RN_2D=0).");
-    }
-    if (ws && ps2_cfg.aspect == PS2_ASPECT_STRETCH && g_window) {
-        int w = 0, h = 0;
-        SDL_GetWindowSizeInPixels(g_window, &w, &h);
-        if (h > 0 && std::fabs((float)w / (float)h - 16.0f / 9.0f) > 0.05f)
-            ImGui::TextColored(WARN, "This window is not 16:9, so Stretch distorts the picture. Pick Auto.");
-    }
-}
-
-const char *const PRESENT_MODES[] = {
-    "Mailbox - low latency, no tearing", "VSync (FIFO)",
-    "Immediate - tearing, lowest latency", "Adaptive VSync (FIFO relaxed)",
-};
-
-void present_controls() {
-    if (ImGui::Combo("Presentation", &ps2_cfg.present_mode, PRESENT_MODES, 4))
-        changed(PS2_CFG_SWAPCHAIN);
-    help("The game always runs at the PS2's 59.94 fields per second; this only decides how "
-         "finished frames reach the screen. A mode your display does not offer falls back "
-         "to VSync.");
-    env_note("PS2_PRESENT_MODE", "overrides the presentation mode");
-    bool lim = ps2_cfg.fps_limit > 0;
-    if (ImGui::Checkbox("Limit frame rate", &lim)) {
-        ps2_cfg.fps_limit = lim ? 60 : 0;
-        changed(PS2_CFG_FPS);
-    }
-    if (lim) {
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
-        if (ImGui::SliderInt("##fpslimit", &ps2_cfg.fps_limit, 20, 240, "%d FPS"))
-            changed(PS2_CFG_FPS);
-    }
-    help("Shows fewer frames. Below 60, frames are skipped evenly -- every other one at 30 -- "
-         "while the game keeps running at the PS2's 59.94 fields a second underneath. It saves "
-         "only the final presentation, so it cannot make a slow machine run the game faster; "
-         "leave it off unless you want an even, lower frame rate.");
-    env_note("PS2_FPS_CAP", "overrides the frame-rate limit");
-}
-
-struct PresetInfo { const char *name, *blurb; };
-const PresetInfo PRESETS[4] = {
-    { "Low",    "The PS2's native 640x448 with plain bilinear scaling to the window -- the "
-                "renderer as it was before this menu. Lightest on the GPU; the one for "
-                "integrated graphics." },
-    { "Medium", "2x internal resolution (1280x896) for clean edges, lines and effects, and "
-                "4x anisotropic filtering." },
-    { "High",   "3x internal resolution (1920x1344), 8x anisotropic filtering, sharp-bilinear "
-                "scaling and light sharpening." },
-    { "Ultra",  "4x internal resolution (2560x1792), averaged down to the window for "
-                "anti-aliasing, 16x anisotropic filtering and light sharpening. Uses the "
-                "most video memory." },
-};
-
-void internal_res_status() {
-    ps2_render_info ri;
-    ps2_video_render_info(&ri);
-    ImGui::TextDisabled("Drawing at %u x %u (%ux the PS2's %u x %u), about %.0f MB of video memory.",
-                        ri.guest_w * ri.scale, ri.guest_h * ri.scale, ri.scale,
-                        ri.guest_w, ri.guest_h,
-                        (double)(ri.bytes_at_1x * ri.scale * ri.scale) / (1024.0 * 1024.0));
-    if (ri.failed_scale)
-        ImGui::TextColored(WARN, "%ux did not fit in video memory, so it stays at %ux.",
-                           ri.failed_scale, ri.scale);
-}
-
-void internal_res_control() {
-    ps2_render_info ri;
-    ps2_video_render_info(&ri);
-    static const int VALUES[] = { 0, 1, 2, 3, 4, 5, 6, 8 };
-    auto label = [&ri](int v, char *buf, size_t n) {
-        double mb = (double)(ri.bytes_at_1x * (uint64_t)(v * v)) / (1024.0 * 1024.0);
-        if (v <= 0)
-            snprintf(buf, n, "Auto - cover the window (%ux now)",
-                     ri.auto_scale < ri.max_scale ? ri.auto_scale : ri.max_scale);
-        else if (v == 1)
-            snprintf(buf, n, "Native - %u x %u", ri.guest_w, ri.guest_h);
-        else
-            snprintf(buf, n, "%dx - %u x %u  (about %.0f MB)", v, ri.guest_w * v, ri.guest_h * v, mb);
-    };
-    char preview[96];
-    label(ps2_cfg.internal_res, preview, sizeof preview);
-    if (ImGui::BeginCombo("Internal resolution", preview)) {
-        for (int v : VALUES) {
-            char buf[96];
-            label(v, buf, sizeof buf);
-            bool too_big = v > (int)ri.max_scale;
-            if (too_big) ImGui::BeginDisabled();
-            if (ImGui::Selectable(buf, ps2_cfg.internal_res == v)) {
-                ps2_cfg.internal_res = v;
-                gfx_changed(0);
-            }
-            if (too_big) ImGui::EndDisabled();
-        }
-        ImGui::EndCombo();
-    }
-    help("How many pixels the game is drawn with before it is scaled to the window. Native is "
-         "the PS2's own 640x448. 2x and up draw the same frame with that many times the pixels "
-         "in each direction, so polygon edges, HUD lines and the effects the game renders into "
-         "its own buffers come out sharp; the textures themselves keep the game's resolution. "
-         "Above the window's size the extra pixels are averaged down, which anti-aliases. Video "
-         "memory and GPU time grow with the square of the factor. Auto picks the smallest factor "
-         "that covers the window.");
-    env_note("PS2_UPSCALE", "overrides the internal resolution");
-    internal_res_status();
-}
-
-void tab_quick() {
-    ImGuiStyle &st = ImGui::GetStyle();
-    ImGui::SeparatorText("Graphics quality");
-    float w = (ImGui::GetContentRegionAvail().x - st.ItemSpacing.x * 3.0f) / 4.0f;
-    float h = ImGui::GetFrameHeight() * 2.2f;
-    for (int i = PS2_PRESET_ULTRA; i >= PS2_PRESET_LOW; i--) {
-        bool sel = ps2_cfg.preset == i;
-        if (sel) {
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.25f, 0.52f, 0.32f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.30f, 0.60f, 0.38f, 1.0f));
-        }
-        if (ImGui::Button(PRESETS[i].name, ImVec2(w, h))) {
-            ps2_settings_apply_preset(&ps2_cfg, i);
-            changed(PS2_CFG_SAMPLER);
-        }
-        if (sel) ImGui::PopStyleColor(2);
-        ImGui::SetItemTooltip("%s", PRESETS[i].blurb);
-        if (i > PS2_PRESET_LOW) ImGui::SameLine();
-    }
-    if (ps2_cfg.preset == PS2_PRESET_CUSTOM)
-        ImGui::TextWrapped("Custom: options have been changed individually on the other tabs.");
-    else
-        ImGui::TextWrapped("%s: %s", PRESETS[ps2_cfg.preset].name, PRESETS[ps2_cfg.preset].blurb);
-    internal_res_status();
-
-    ImGui::SeparatorText("Display");
-    resolution_controls();
-    aspect_controls();
-    widescreen_control();
-    present_controls();
-    bool fps = ps2_cfg.show_fps != 0;
-    if (ImGui::Checkbox("Show FPS counter", &fps)) { ps2_cfg.show_fps = fps; changed(0); }
-
-    ImGui::SeparatorText("Controls");
-    if (ImGui::Button("Keyboard bindings")) g_want_tab = TAB_KEYBOARD;
-    ImGui::SameLine();
-    if (ImGui::Button("Controller bindings")) g_want_tab = TAB_CONTROLLER;
-    ImGui::SameLine();
-    if (ImGui::Button("Dead zones")) g_want_tab = TAB_ANALOG;
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    if (ImGui::Button("Reset all settings to defaults")) ImGui::OpenPopup("Reset all settings?");
-    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    if (ImGui::BeginPopupModal("Reset all settings?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextUnformatted("Graphics, display, bindings and dead zones all return to their defaults.");
-        if (ImGui::Button("Reset", ImVec2(ImGui::GetFontSize() * 7.0f, 0.0f))) {
-            ps2_settings_defaults(&ps2_cfg);
-            changed(PS2_CFG_SWAPCHAIN | PS2_CFG_WINDOW | PS2_CFG_SAMPLER | PS2_CFG_FPS);
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel", ImVec2(ImGui::GetFontSize() * 7.0f, 0.0f))) ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
-    }
-}
-
-void tab_display() {
-    ImGui::SeparatorText("Window");
-    resolution_controls();
-
-    ImGui::SeparatorText("Picture");
-    aspect_controls();
-    widescreen_control();
-    bool is = ps2_cfg.integer_scale != 0;
-    if (ImGui::Checkbox("Integer scaling", &is)) { ps2_cfg.integer_scale = is; changed(0); }
-    help("Scale only by whole multiples of the game's 448 lines, leaving a border instead of "
-         "resampling unevenly. Combine with Nearest for exact pixels.");
-    static const char *const SCALE[] = {
-        "Nearest - blocky, exact pixels", "Bilinear - smooth", "Sharp bilinear - crisp, even pixels",
-    };
-    if (ImGui::Combo("Scaling filter", &ps2_cfg.scale_filter, SCALE, 3)) gfx_changed(0);
-    help("How the rendered picture is resized to the window. Sharp bilinear keeps pixels crisp "
-         "at any size without the uneven pixel widths of Nearest. A picture drawn larger than "
-         "the window is averaged down with any filter except Nearest.");
-
-    ImGui::SeparatorText("Presentation");
-    present_controls();
-
-    ImGui::SeparatorText("Interface");
-    bool fps = ps2_cfg.show_fps != 0;
-    if (ImGui::Checkbox("Show FPS counter", &fps)) { ps2_cfg.show_fps = fps; changed(0); }
-    if (ImGui::SliderFloat("Menu text size", &ps2_cfg.ui_scale, 0.75f, 2.0f, "%.2fx")) changed(0);
-}
-
-void tab_rendering() {
-    ImGui::SeparatorText("Resolution");
-    internal_res_control();
-
-    ImGui::SeparatorText("Textures");
-    static const char *const TF[] = {
-        "As the game requests (accurate)", "Force nearest (pixelated)", "Force bilinear (smooth)",
-    };
-    if (ImGui::Combo("Texture filtering", &ps2_cfg.tex_filter, TF, 3)) gfx_changed(0);
-    help("The PS2 picks nearest or bilinear filtering per draw. Forcing one applies to the 3D "
-         "world's textures. The HUD, menus and text keep what the game asked for: they are 2D "
-         "art laid out texel by texel, and smoothing them pulls in the neighbouring pictures "
-         "(lines across the minimap). So do effects such as the clouds.");
-
-    static const int AF_VALUES[] = { 0, 2, 4, 8, 16 };
-    static const char *const AF[] = { "Off", "2x", "4x", "8x", "16x" };
-    int idx = 0;
-    for (int i = 0; i < 5; i++)
-        if (AF_VALUES[i] == ps2_cfg.anisotropy) idx = i;
-    bool unsupported = g_max_aniso < 2.0f;
-    if (unsupported) ImGui::BeginDisabled();
-    if (ImGui::BeginCombo("Anisotropic filtering", AF[idx])) {
-        for (int i = 0; i < 5; i++) {
-            if (AF_VALUES[i] > 0 && (float)AF_VALUES[i] > g_max_aniso) continue;
-            if (ImGui::Selectable(AF[i], i == idx)) {
-                ps2_cfg.anisotropy = AF_VALUES[i];
-                gfx_changed(PS2_CFG_SAMPLER);
-            }
-        }
-        ImGui::EndCombo();
-    }
-    if (unsupported) ImGui::EndDisabled();
-    help(unsupported ? "This GPU does not support anisotropic filtering."
-                     : "Sharpens textures seen at a steep angle -- mostly the ground running "
-                       "towards the horizon. Costs a little GPU time.");
-
-    env_note("PS2_NO_MIP", "turns the game's mipmaps off, which garbles distant terrain");
-
-    ImGui::SeparatorText("Frames");
-    bool di = ps2_cfg.deinterlace != 0;
-    if (ImGui::Checkbox("Deinterlace", &di)) { ps2_cfg.deinterlace = di; gfx_changed(0); }
-    help("The game draws alternate lines each field, as an interlaced TV expects. On weaves "
-         "the two back into one steady frame; off shows the raw fields, which bob by a line.");
-}
-
-void tab_post() {
-    ImGui::SeparatorText("Anti-aliasing and sharpness");
-    bool fx = ps2_cfg.fxaa != 0;
-    if (ImGui::Checkbox("FXAA", &fx)) { ps2_cfg.fxaa = fx; gfx_changed(0); }
-    help("Fast approximate anti-aliasing on the final picture: softens jagged edges on "
-         "aircraft and the horizon, and can soften fine HUD text a little.");
-    if (ImGui::SliderFloat("Sharpening", &ps2_cfg.sharpen, 0.0f, 1.0f, "%.2f")) gfx_changed(0);
-    help("Contrast-limited sharpening of the final picture. Counteracts the softness of "
-         "scaling 640x448 up to a large window.");
-
-    ImGui::SeparatorText("Colour");
-    bool c = false;
-    c |= ImGui::SliderFloat("Brightness", &ps2_cfg.brightness, -0.5f, 0.5f, "%+.2f");
-    c |= ImGui::SliderFloat("Contrast", &ps2_cfg.contrast, 0.5f, 1.5f, "%.2f");
-    c |= ImGui::SliderFloat("Gamma", &ps2_cfg.gamma, 0.5f, 2.0f, "%.2f");
-    c |= ImGui::SliderFloat("Saturation", &ps2_cfg.saturation, 0.0f, 2.0f, "%.2f");
-    if (c) changed(0);
-    if (ImGui::Button("Reset colour")) {
-        ps2_cfg.brightness = 0.0f;
-        ps2_cfg.contrast = 1.0f;
-        ps2_cfg.gamma = 1.0f;
-        ps2_cfg.saturation = 1.0f;
-        changed(0);
-    }
-}
-
-void tab_keyboard() {
-    ImGui::TextWrapped("Click a binding, then press the key you want. Esc cancels; Backspace or a "
-                       "right-click clears it. Each key drives one action, so binding a key "
-                       "again moves it here.");
-    if (ImGui::Button("Reset keyboard to defaults")) {
-        ps2_settings_default_bindings(&ps2_cfg, 1, 0);
-        changed(0);
-    }
-    binding_table(false);
-}
-
-void tab_controller() {
-    SDL_Gamepad *cur = ps2_video_gamepad();
-    int n = 0;
-    SDL_JoystickID *ids = SDL_GetGamepads(&n);
-    const char *preview = cur ? SDL_GetGamepadName(cur) : "No controller connected";
-    if (!preview) preview = "Controller";
-    if (ImGui::BeginCombo("Controller", preview)) {
-        for (int i = 0; ids && i < n; i++) {
-            const char *name = SDL_GetGamepadNameForID(ids[i]);
-            char label[192];
-            snprintf(label, sizeof label, "%s##%u", name ? name : "Controller", (unsigned)ids[i]);
-            bool sel = cur && SDL_GetGamepadID(cur) == ids[i];
-            if (ImGui::Selectable(label, sel)) ps2_video_select_gamepad(ids[i]);
-        }
-        ImGui::EndCombo();
-    }
-    SDL_free(ids);
-    bool block = ps2_cfg.block_input_in_menu != 0;
-    if (ImGui::Checkbox("Hold the game's controls while this menu is open", &block)) {
-        ps2_cfg.block_input_in_menu = block;
-        changed(0);
-    }
-    ImGui::TextWrapped("Click a binding, then press a button, or push a stick or trigger in the "
-                       "direction you want. Esc cancels; Backspace or a right-click clears it.");
-    if (ImGui::Button("Reset controller to defaults")) {
-        ps2_settings_default_bindings(&ps2_cfg, 0, 1);
-        changed(0);
-    }
-    binding_table(true);
-}
-
-void stick_view(int s, float size) {
-    SDL_Gamepad *g = ps2_video_gamepad();
-    int ax = 0, ay = 0;
-    if (g) {
-        ax = SDL_GetGamepadAxis(g, s ? SDL_GAMEPAD_AXIS_RIGHTX : SDL_GAMEPAD_AXIS_LEFTX);
-        ay = SDL_GetGamepadAxis(g, s ? SDL_GAMEPAD_AXIS_RIGHTY : SDL_GAMEPAD_AXIS_LEFTY);
-    }
-    const float v[4] = { ps2_pad_axis_value(ay, 0), ps2_pad_axis_value(ay, 1),
-                         ps2_pad_axis_value(ax, 0), ps2_pad_axis_value(ax, 1) };
-    unsigned char bx, by;
-    ps2_pad_stick(ps2_cfg.deadzone, ps2_cfg.axis_scale, ps2_cfg.invert[s], v, &bx, &by);
-    float rx = v[3] - v[2], ry = v[1] - v[0];
-    float ox = bx < 127 ? -(127 - bx) / 127.0f : (bx - 127) / 128.0f;
-    float oy = by < 127 ? -(127 - by) / 127.0f : (by - 127) / 128.0f;
-
-    ImVec2 p = ImGui::GetCursorScreenPos();
-    ImGui::Dummy(ImVec2(size, size));
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    float r = size * 0.5f - 4.0f;
-    ImVec2 ctr = p + ImVec2(size * 0.5f, size * 0.5f);
-    dl->AddRectFilled(p, p + ImVec2(size, size), IM_COL32(18, 24, 22, 255), 6.0f);
-    float scale = ps2_cfg.axis_scale > 0.01f ? ps2_cfg.axis_scale : 0.01f;
-    float dzr = ps2_cfg.deadzone / scale;
-    if (dzr > 0.0f)
-        dl->AddCircleFilled(ctr, r * (dzr < 1.0f ? dzr : 1.0f), IM_COL32(190, 70, 70, 80), 48);
-    dl->AddLine(ctr - ImVec2(r, 0.0f), ctr + ImVec2(r, 0.0f), IM_COL32(60, 72, 66, 255));
-    dl->AddLine(ctr - ImVec2(0.0f, r), ctr + ImVec2(0.0f, r), IM_COL32(60, 72, 66, 255));
-    dl->AddCircle(ctr, r, IM_COL32(130, 150, 140, 255), 64, 1.5f);
-    if (scale > 1.0f) dl->AddCircle(ctr, r / scale, IM_COL32(100, 120, 110, 200), 64, 1.0f);
-    dl->AddCircleFilled(ctr + ImVec2(rx * r, ry * r), 4.0f, IM_COL32(210, 210, 210, 220));
-    dl->AddCircleFilled(ctr + ImVec2(ox * r, oy * r), 5.5f, IM_COL32(100, 235, 130, 255));
-    ImGui::Text("X %3u  Y %3u", (unsigned)bx, (unsigned)by);
-}
-
-void tab_analog() {
-    ImGui::TextWrapped("These are PCSX2's DualShock 2 analog settings, and the game receives what "
-                       "PCSX2 would send it for the same controller: sensitivity is applied first, "
-                       "a stick inside the dead zone's circle reads as centred, and movement "
-                       "outside it is passed on as it is, not rescaled. The defaults are PCSX2's: "
-                       "no dead zone and 133%% sensitivity.");
-    env_note("PS2_PAD_DEADZONE", "overrides the analog dead zone");
-    if (!ps2_video_gamepad())
-        ImGui::TextDisabled("Connect a controller to see the live preview.");
-    else
-        ImGui::TextDisabled("Preview: grey is the raw stick, green is what the game receives.");
-
-    static const char *const INVERT[] = {
-        "Not inverted", "Invert left/right", "Invert up/down", "Invert left/right + up/down",
-    };
-    bool ch = false;
-    ch |= slider_pct("Analog dead zone", &ps2_cfg.deadzone, 0.0f, 1.0f);
-    help("PCSX2's Analog Deadzone: the fraction of stick movement that is ignored, for both "
-         "sticks. It is a circle, measured after sensitivity. Raise it if the aircraft drifts "
-         "with the stick released.");
-    ch |= slider_pct("Analog sensitivity", &ps2_cfg.axis_scale, 0.01f, 2.0f);
-    help("PCSX2's Analog Sensitivity: the stick axis scaling factor. PCSX2 recommends 130% to "
-         "140% for recent controllers such as the DualShock 4 or Xbox One controller.");
-    ch |= slider_pct("Button / trigger dead zone", &ps2_cfg.button_deadzone, 0.0f, 1.0f);
-    help("PCSX2's Button/Trigger Deadzone: how far a trigger, or a stick bound to a button, "
-         "travels before it counts as pressed at all.");
-    ch |= ImGui::Combo("Invert left stick", &ps2_cfg.invert[0], INVERT, 4);
-    ch |= ImGui::Combo("Invert right stick", &ps2_cfg.invert[1], INVERT, 4);
-    if (ImGui::Button("Reset to PCSX2 defaults")) {
-        ps2_settings d;
-        ps2_settings_defaults(&d);
-        ps2_cfg.deadzone = d.deadzone;
-        ps2_cfg.axis_scale = d.axis_scale;
-        ps2_cfg.button_deadzone = d.button_deadzone;
-        ps2_cfg.invert[0] = d.invert[0];
-        ps2_cfg.invert[1] = d.invert[1];
-        ch = true;
-    }
-    if (ch) changed(0);
-
-    float view = ImGui::GetFontSize() * 11.0f;
-    if (ImGui::BeginTable("sticks", 2, ImGuiTableFlags_SizingFixedFit)) {
-        for (int s = 0; s < 2; s++) {
-            ImGui::TableNextColumn();
-            ImGui::PushID(s);
-            ImGui::TextUnformatted(s ? "Right stick" : "Left stick");
-            stick_view(s, view);
-            ImGui::PopID();
-        }
-        ImGui::EndTable();
-    }
-
-    if (SDL_Gamepad *g = ps2_video_gamepad()) {
-        ImGui::SeparatorText("Triggers");
-        for (int t = 0; t < 2; t++) {
-            int raw = SDL_GetGamepadAxis(g, t ? SDL_GAMEPAD_AXIS_RIGHT_TRIGGER
-                                              : SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
-            float v = ps2_pad_axis_value(raw, 1);
-            unsigned char pressure;
-            int held = ps2_pad_trigger(ps2_cfg.button_deadzone, v, &pressure);
-            char overlay[48];
-            snprintf(overlay, sizeof overlay, "%s raw %.0f%%  %s, pressure %u", t ? "R2" : "L2",
-                     (double)(v * 100.0f), held ? "held" : "released", (unsigned)pressure);
-            ImGui::ProgressBar(v, ImVec2(-FLT_MIN, 0.0f), overlay);
-        }
-    }
-}
-
-void draw_fps() {
-    ImGuiIO &io = ImGui::GetIO();
-    ImGui::SetNextWindowPos(ImVec2(10.0f * g_dpi, 10.0f * g_dpi), ImGuiCond_Always);
-    ImGui::SetNextWindowBgAlpha(0.45f);
-    const ImGuiWindowFlags f = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize
-                             | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing
-                             | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoMove;
-    if (ImGui::Begin("##fps", nullptr, f))
-        ImGui::Text("%.0f FPS  %.1f ms", (double)io.Framerate,
-                    io.Framerate > 0.0f ? 1000.0 / (double)io.Framerate : 0.0);
-    ImGui::End();
-}
-
-void draw_menu() {
-    ImGuiIO &io = ImGui::GetIO();
-    float s = g_dpi * ps2_cfg.ui_scale;
-    ImVec2 size(std::fmin(io.DisplaySize.x * 0.94f, 880.0f * s),
-                std::fmin(io.DisplaySize.y * 0.92f, 700.0f * s));
-    ImGui::SetNextWindowSize(size, ImGuiCond_Appearing);
-    ImGui::SetNextWindowPos(io.DisplaySize * 0.5f, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    bool open = true;
-    if (ImGui::Begin("Ace Combat 5 - Settings###ps2settings", &open, ImGuiWindowFlags_NoCollapse)) {
-        float footer = ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y * 2.0f;
-        if (ImGui::BeginTabBar("tabs")) {
-            static const char *const TABS[] = {
-                "Quick", "Display", "Rendering", "Post-processing",
-                "Keyboard", "Controller", "Analog & dead zones",
-            };
-            static void (*const PAGES[])() = {
-                tab_quick, tab_display, tab_rendering, tab_post,
-                tab_keyboard, tab_controller, tab_analog,
-            };
-            for (int i = 0; i < 7; i++) {
-                ImGuiTabItemFlags f = g_want_tab == i ? ImGuiTabItemFlags_SetSelected : 0;
-                if (ImGui::BeginTabItem(TABS[i], nullptr, f)) {
-                    if (ImGui::BeginChild("page", ImVec2(0.0f, -footer))) PAGES[i]();
-                    ImGui::EndChild();
-                    ImGui::EndTabItem();
-                }
-            }
-            g_want_tab = TAB_NONE;
-            ImGui::EndTabBar();
-        }
-        ImGui::Separator();
-        ImGui::TextDisabled("F4 or Esc closes  |  F11 or Alt+Enter toggles fullscreen  |  %s",
-                            ps2_settings_path());
-    }
-    ImGui::End();
-    if (!open) ps2_ui_set_visible(0);
-}
-
+int ps2_ui_needs_redraw(void) {
+    if (!g_init) return 0;
+    if (ps2_ui_get_mode() != PS2_UI_MODE_GAME) return 1;
+    if (ps2_agent_needs_redraw()) return 1;
+    return 0;
 }
 
 int ps2_ui_init(const ps2_ui_init_info *info) {
@@ -866,13 +994,28 @@ int ps2_ui_init(const ps2_ui_init_info *info) {
     io.LogFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad
                     | ImGuiConfigFlags_NoMouseCursorChange;
-    g_window = info->window;
-    g_max_aniso = info->max_anisotropy;
-    g_dpi = SDL_GetWindowDisplayScale(info->window);
-    if (!(g_dpi > 0.0f)) g_dpi = 1.0f;
+    ps2_ui_g_window = info->window;
+    ps2_ui_g_max_aniso = info->max_anisotropy;
+    ps2_ui_g_dpi = SDL_GetWindowDisplayScale(info->window);
+    if (!(ps2_ui_g_dpi > 0.0f)) ps2_ui_g_dpi = 1.0f;
+
+#ifdef __ANDROID__
+    int pw = 0, ph = 0;
+    SDL_GetWindowSizeInPixels(info->window, &pw, &ph);
+    float raw_sdl = ps2_ui_g_dpi;
+    if (ps2_ui_g_dpi <= 1.05f && ph > 0) {
+        ps2_ui_g_dpi = std::clamp((float)ph / 820.0f, 1.35f, 2.80f);
+    } else {
+        ps2_ui_g_dpi = std::clamp(ps2_ui_g_dpi, 1.25f, 3.00f);
+    }
+    ps2_log("ui: display=%dx%d sdl_scale=%.2f eff_dpi=%.2f", pw, ph, (double)raw_sdl, (double)ps2_ui_g_dpi);
+    ps2_ui_mobile_init(info->window, ps2_ui_g_dpi);
     apply_style();
-    ImGui::GetStyle().ScaleAllSizes(g_dpi);
-    ImGui::GetStyle().FontScaleDpi = g_dpi;
+#else
+    apply_style();
+    ImGui::GetStyle().ScaleAllSizes(ps2_ui_g_dpi);
+    ImGui::GetStyle().FontScaleDpi = ps2_ui_g_dpi;
+#endif
 
     if (!ImGui_ImplSDL3_InitForVulkan(info->window)) {
         ps2_log("ui: the Dear ImGui SDL3 backend did not initialise");
@@ -890,6 +1033,7 @@ int ps2_ui_init(const ps2_ui_init_info *info) {
     vi.DescriptorPoolSize = 32;
     vi.MinImageCount = info->image_count >= 2 ? info->image_count : 2;
     vi.ImageCount = vi.MinImageCount;
+    vi.PipelineCache = info->pipeline_cache;
     vi.UseDynamicRendering = true;
     vi.PipelineInfoMain.PipelineRenderingCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
     vi.PipelineInfoMain.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
@@ -905,7 +1049,11 @@ int ps2_ui_init(const ps2_ui_init_info *info) {
     ps2_log("ui: Dear ImGui %s ready -- F4 opens the settings menu", IMGUI_VERSION);
     if (const char *e = getenv("PS2_UI_OPEN")) {
         ps2_ui_set_visible(1);
+#ifdef __ANDROID__
+        ps2_ui_mobile_set_tab(atoi(e));
+#else
         g_want_tab = atoi(e);
+#endif
     }
     return 0;
 }
@@ -923,7 +1071,7 @@ int ps2_ui_visible(void) { return g_init && g_visible; }
 
 void ps2_ui_set_visible(int on) {
     if (!g_init || (on != 0) == g_visible) return;
-    g_visible = on != 0;
+    g_visible = (on != 0);
     ImGuiIO &io = ImGui::GetIO();
     io.ClearEventsQueue();
     io.ClearInputKeys();
@@ -937,45 +1085,125 @@ void ps2_ui_set_visible(int on) {
 }
 
 int ps2_ui_blocks_game_input(void) {
-    return g_init && g_visible && ps2_cfg.block_input_in_menu;
+    if (!g_init) return 0;
+    ps2_ui_mode mode = ps2_ui_get_mode();
+    if (mode == PS2_UI_MODE_TOUCH_EDITOR || mode == PS2_UI_MODE_SETUP) return 1;
+    return (mode == PS2_UI_MODE_SETTINGS && ps2_cfg.block_input_in_menu) ? 1 : 0;
 }
 
 int ps2_ui_event(const SDL_Event *e) {
-    if (!g_init) return 0;
-    if (e->type == SDL_EVENT_KEY_DOWN && e->key.key == SDLK_F4 && !e->key.repeat) {
-        ps2_ui_set_visible(!g_visible);
-        return 1;
+    if (!g_init || !e) return 0;
+    ps2_ui_mode mode = ps2_ui_get_mode();
+
+    if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat) {
+        if (e->key.key == SDLK_F4 || e->key.key == SDLK_AC_BACK) {
+            if (mode == PS2_UI_MODE_TOUCH_EDITOR) {
+                ps2_touch_editor_exit(0);
+                ps2_ui_set_visible(1);
+            } else if (mode == PS2_UI_MODE_SETTINGS) {
+                ps2_ui_set_visible(0);
+            } else {
+                ps2_ui_set_visible(1);
+            }
+            return 1;
+        }
+        if (e->key.key == SDLK_ESCAPE) {
+            if (mode == PS2_UI_MODE_TOUCH_EDITOR) {
+                ps2_touch_editor_exit(0);
+                ps2_ui_set_visible(1);
+                return 1;
+            }
+            if (mode == PS2_UI_MODE_SETTINGS) {
+                ps2_ui_set_visible(0);
+                return 1;
+            }
+        }
     }
+
     if (g_cap != CAP_NONE && capture_event(e)) return 1;
-    if (!g_visible) {
+
+    if (mode == PS2_UI_MODE_GAME) {
         if (e->type == SDL_EVENT_GAMEPAD_ADDED || e->type == SDL_EVENT_GAMEPAD_REMOVED)
             ImGui_ImplSDL3_ProcessEvent(e);
         return 0;
     }
-    if (e->type == SDL_EVENT_KEY_DOWN && e->key.key == SDLK_ESCAPE) {
-        ps2_ui_set_visible(0);
+
+    if (mode == PS2_UI_MODE_TOUCH_EDITOR) {
+        ImGui_ImplSDL3_ProcessEvent(e);
+        ps2_touch_editor_event(e);
+        if (e->type == SDL_EVENT_FINGER_DOWN || e->type == SDL_EVENT_FINGER_MOTION ||
+            e->type == SDL_EVENT_FINGER_UP || e->type == SDL_EVENT_FINGER_CANCELED ||
+            e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_BUTTON_UP ||
+            e->type == SDL_EVENT_MOUSE_MOTION || e->type == SDL_EVENT_MOUSE_WHEEL ||
+            e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP ||
+            e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e->type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
+            return 1;
+        }
+        return 0;
+    }
+
+    ImGui_ImplSDL3_ProcessEvent(e);
+    if (e->type == SDL_EVENT_FINGER_DOWN || e->type == SDL_EVENT_FINGER_MOTION ||
+        e->type == SDL_EVENT_FINGER_UP || e->type == SDL_EVENT_FINGER_CANCELED ||
+        e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_BUTTON_UP ||
+        e->type == SDL_EVENT_MOUSE_MOTION || e->type == SDL_EVENT_MOUSE_WHEEL ||
+        e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e->type == SDL_EVENT_GAMEPAD_BUTTON_UP ||
+        e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
         return 1;
     }
-    ImGui_ImplSDL3_ProcessEvent(e);
     return 0;
 }
 
 void ps2_ui_draw(VkCommandBuffer cmd) {
-    if (!g_init || (!g_visible && !ps2_cfg.show_fps)) return;
+    if (!g_init) return;
+    ps2_ui_viewport vp;
+    ps2_ui_get_viewport(&vp);
+#ifdef __ANDROID__
+    ps2_ui_mobile_sync_style(&vp);
+#endif
+    ps2_ui_mode mode = ps2_ui_get_mode();
+    if (mode == PS2_UI_MODE_GAME && !ps2_cfg.show_fps && !ps2_touch_visible())
+        return;
+
     ImGuiIO &io = ImGui::GetIO();
     if (g_cap == CAP_PAD) io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
     else io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+#ifdef __ANDROID__
+    ImGui::GetStyle().FontScaleMain = ps2_ui_mobile_font_scale(&vp);
+#else
     ImGui::GetStyle().FontScaleMain = ps2_cfg.ui_scale;
+#endif
     update_capture_arming();
 
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
-    if (ps2_cfg.show_fps) draw_fps();
-    if (g_visible) {
+
+    if (mode == PS2_UI_MODE_TOUCH_EDITOR) {
+        ps2_touch_editor_draw();
+    } else if (mode == PS2_UI_MODE_SETTINGS) {
+#ifdef __ANDROID__
+        ps2_ui_mobile_draw_menu(&vp);
+#else
         draw_menu();
+#endif
         draw_capture_popup();
+    } else if (mode == PS2_UI_MODE_SETUP) {
+        draw_setup_overlay(vp);
+    } else {
+        ps2_touch_draw();
+        if (ps2_cfg.show_fps) draw_fps();
     }
+
+#ifndef __ANDROID__
+    if (ps2_cfg.show_fps && mode == PS2_UI_MODE_SETTINGS) {
+        draw_fps();
+    }
+#endif
+
+#ifdef __ANDROID__
+    ps2_ui_mobile_draw_simulated_frame(&vp);
+#endif
     ImGui::Render();
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
 }

@@ -1,4 +1,5 @@
 #include "ps2_runtime.h"
+#include "ps2_perf.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -6,6 +7,9 @@
 #include <math.h>
 #include <time.h>
 #include <pthread.h>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 ps2_ctx ps2_cpu;
 const ps2_reg128 ps2_zero_q = {{0, 0}};
@@ -38,6 +42,9 @@ void ps2_log(const char *fmt, ...) {
     if (n > (int)sizeof(line) - 3) n = (int)sizeof(line) - 3;
     line[n] = '\n';
     line[n + 1] = 0;
+#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_INFO, "AC5Recomp", "%.*s", n, line);
+#endif
     fwrite(line, 1, (size_t)n + 1, ps2_logfp);
     fflush(ps2_logfp);
 }
@@ -95,11 +102,18 @@ void ps2_dump_trace(const char *why) {
 }
 
 void ps2_fatal(const char *fmt, ...) {
+    char line[1024];
+    int n;
     va_list ap;
     va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
+    n = vsnprintf(line, sizeof(line) - 1, fmt, ap);
     va_end(ap);
-    fputc('\n', stderr);
+    if (n > 0) {
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_ERROR, "AC5Recomp", "%.*s", n, line);
+#endif
+        fprintf(stderr, "%s\n", line);
+    }
     ps2_dump_trace("fatal");
     exit(1);
 }
@@ -617,12 +631,35 @@ static double ps2_phase_hz;
 
 void ps2_phase_init(void) {
     const char *e = getenv("PS2_PROFILE_PHASES");
-    ps2_phase_on = e && *e && *e != '0';
-    memset(ps2_phase_cycles, 0, sizeof ps2_phase_cycles);
-    memset(ps2_phase_self, 0, sizeof ps2_phase_self);
-    memset(ps2_phase_calls, 0, sizeof ps2_phase_calls);
-    ps2_phase_t0 = ps2_tsc();
-    ps2_phase_wall0 = ps2_wall_seconds();
+    int on = (e && *e && *e != '0') ? 1 : 0;
+    ps2_phase_set(on, 1);
+}
+
+void ps2_phase_set(int on, int reset) {
+    if (reset) {
+        __atomic_store_n(&ps2_phase_on, 0, __ATOMIC_RELAXED);
+        memset(ps2_phase_cycles, 0, sizeof ps2_phase_cycles);
+        memset(ps2_phase_self, 0, sizeof ps2_phase_self);
+        memset(ps2_phase_calls, 0, sizeof ps2_phase_calls);
+        ps2_phase_t0 = ps2_tsc();
+        ps2_phase_wall0 = ps2_wall_seconds();
+    }
+    __atomic_store_n(&ps2_phase_on, on ? 1 : 0, __ATOMIC_RELAXED);
+}
+
+void ps2_phase_snapshot(ps2_phase_perf_t *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    out->active = __atomic_load_n(&ps2_phase_on, __ATOMIC_RELAXED);
+    u64 now = ps2_tsc();
+    out->tsc_span = now >= ps2_phase_t0 ? (now - ps2_phase_t0) : 0;
+    double wnow = ps2_wall_seconds();
+    out->wall_s = wnow > ps2_phase_wall0 ? (wnow - ps2_phase_wall0) : 0.0;
+    for (int i = 0; i < PS2_PH_N && i < PS2_PERF_PH_N; i++) {
+        out->cycles[i] = ps2_phase_cycles[i];
+        out->self[i] = ps2_phase_self[i];
+        out->calls[i] = ps2_phase_calls[i];
+    }
 }
 
 static double phase_ms(u64 cycles, double secs, u64 total_tsc) {

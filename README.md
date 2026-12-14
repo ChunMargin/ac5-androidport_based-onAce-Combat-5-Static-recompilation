@@ -1,31 +1,93 @@
-# ps2recomp: Ace Combat 5
+# Ace Combat 5: Static Recompilation — Unofficial Android Port (`arm64-v8a`)
 
-A static recompilation of **Ace Combat 5: The Unsung War** (PS2, NTSC-U) for Windows.
+Unofficial **Android (`arm64-v8a`)** port and mobile optimization fork of *Ace Combat 5: The Unsung War* (`SLUS-20851` NTSC-U), powered by **Vulkan 1.3 + SDL3 + Dear ImGui + Touch Overlay** alongside full Windows/Desktop parity.
 
-The game's main CPU code isn't emulated. A Python tool reads the original executable and translates every function into C ahead of time. GCC then compiles that together with a runtime that stands in for the rest of the console: the GS (drawn through Vulkan), the VU vector units, SPU2 audio, the IPU for the movies, the IOP modules, memory cards and controllers. What you get at the end is a normal `ac5.exe`.
+> **Upstream Base Repository:** Built directly on **[sal063/Ace-Combat-5-Static-recompilation](https://github.com/sal063/Ace-Combat-5-Static-recompilation)** (Apache License 2.0). All credit for the original MIPS-to-C static recompiler (`tools/ps2recomp`), VU1 microprogram recompiler (`tools/vurecomp`), native renderer (`runtime/src/rn/`), HLE PS2 kernel/IOP/GS/SPU2 runtime, and Windows build goes to **sal063** and upstream contributors.
 
-The graphics are native too. The 3D (the aircraft, the cockpit, terrain, ground objects, the sky and clouds) doesn't go through an emulated Graphics Synthesizer. The vector programs the game runs on the VU1 to transform and light its models have been rewritten as native code, and the geometry is drawn as real GPU meshes, with vertex shaders, mipmapped textures and anisotropic filtering. The flight HUD, the radar and the radio captions are drawn at your window's resolution, so they stay sharp at any size. Whatever the native renderer doesn't cover yet (the menus, the hangar, some effects) still goes through the emulated GS, into the same frame.
+> **Legal Notice:** There is no copyrighted game code or asset data in this repository (`SLUS_208.51`, `ac5.iso`, and `generated/` are never included or committed). You must supply your own personal NTSC-U (`SLUS-20851`) disc image, and the recompiler builds the C sources locally on your machine.
 
-The game is fully playable.
+The game's main EE CPU code isn't emulated: `tools/ps2recomp` translates every MIPS function ahead of time into C23 compiled with Clang/GCC, while the runtime handles GS (Vulkan), VU vector units, SPU2 + NuStream audio, MPEG2 IPU video, IOP modules, memory cards, and controllers. Aircraft, cockpit, terrain, ground objects, sky, and HUD elements render natively through Vulkan, with remaining screens emulated seamlessly through the GS path.
 
-There's no game code or assets in this repo. You bring your own copy of the game and the recompiler builds the C code from it on your machine, which is also why `generated/` is in `.gitignore`.
+---
 
-## What you need
+## Documentation Index
+
+| Document | Purpose |
+| :--- | :--- |
+| [ANDROID_PORT.md](ANDROID_PORT.md) | Full Android build, ADB installation, controls, mobile Vulkan compatibility, and troubleshooting guide. |
+| [ANDROID_PERF_PLAN.md](ANDROID_PERF_PLAN.md) | 6-phase mid-range mobile optimization roadmap and hardware A/B benchmark log (Mali-G615 & Adreno 732). |
+| [ANDROID_PORT_PROGRESS.md](ANDROID_PORT_PROGRESS.md) | Engineering changelog, device verification telemetry, root-cause fixes, and checklist. |
+| [AGENTS.md](AGENTS.md) | Repository architecture rules, compiler/parity invariants, and static-recomp safety guardrails. |
+| [.agents/skills/ac5-android-adb-workflow/SKILL.md](.agents/skills/ac5-android-adb-workflow/SKILL.md) | Autonomous Android build, wireless ADB, synthetic input, and benchmark workflow guide. |
+
+---
+
+## Android Port Highlights (`arm64-v8a`)
+
+- **Mobile-First Responsive UI & Touch Overlay:** Landscape-only (`COMPACT_LANDSCAPE` phones & `TABLET` form factors), hardware cutout/gesture `WindowInsets` awareness, external gamepad auto-hide/resume, and an edge-anchored 9-cluster / 19-control touch engine (`L3`/`R3` included, 8-way D-Pad diagonal sweep, floating sticks, 4 ergonomic presets, plus a live WYSIWYG **Configure Touch Layout** editor).
+- **Mobile GPU Vulkan 1.3 Compatibility:**
+  - `NO_DUAL_SRC_BLEND` (`*_nodual.frag.spv`) single-source alpha fallback for GPUs without `dualSrcBlend` (e.g., ARM Mali-G615 MC6).
+  - `NO_CLIP_DISTANCE` (`mesh_noclip.vert.spv`) non-clip vertex variant when `shaderClipDistance=0`.
+  - Android portrait-native swapchain `preTransform` identity handling (`swap_identity_fallback`).
+- **Mid-Range Memory, I/O & TBDR Optimizations (Phases 1–3 Complete):**
+  - Thread-safe LRU texture slot & `VkImage` recycling (`VK_MAX_TEXTURES = 8,192` + Android exact-size soft-cap reuse) preventing late-stage texture exhaustion.
+  - `-DNO_DISCARD` (`*_opaque.frag.spv`) fragment variants restoring hardware Early-Z / LRZ / FPK, `R16G16B16A16_SFLOAT` color-clip targets, transient `ov_comp` depth, `pread()` 2 MB VFS read-ahead cache, and `128 KB` chunked NuStream audio streaming.
+  - Verified live at **60 fps** in Mission 1 on both **Xiaomi 14T (Mali-G615 MC6)** and **Xiaomi Pad 7 (Adreno 732)** with **12/12 PASS** multi-aspect UI audits.
+
+---
+
+## Android Quick Start
+
+For full step-by-step instructions, see **[ANDROID_PORT.md](ANDROID_PORT.md)**.
+
+### 1. Prerequisites
+- **Android SDK** (`compileSdk 35`, `minSdk 29`), **Android NDK r27+** (Clang 18+ with `__attribute__((musttail))`), **CMake >= 3.22.1**, **Ninja**, **JDK 17 or 21**, **Python 3.12+**.
+- Your personal NTSC-U copy of *Ace Combat 5* (`SLUS_208.51` + `ac5.iso`).
+- **SDL3** source checkout in `third_party/SDL3` (not vendored in git):
+  ```powershell
+  git clone --depth 1 --branch release-3.4.x https://github.com/libsdl-org/SDL.git third_party/SDL3
+  ```
+
+### 2. Recompile `SLUS_208.51` into `generated/`
+Extract `SLUS_208.51` from the root of your NTSC-U ISO (must be `3,634,092` bytes, SHA-256 `C3594227605307806592416DBD723BF5771952E279EE281A40DA305426667385`), then run:
+```powershell
+.\scripts\recomp_ac5.ps1 -ElfPath "C:\path\to\SLUS_208.51"
+```
+
+### 3. Build, Install & Push ISO via ADB
+Build & deploy the Release APK automatically with the helper CLI:
+```powershell
+.\scripts\ac5_adb.ps1 build-deploy -Release -Launch
+```
+*(Or manually inside `android/`: `.\gradlew.bat assembleRelease`, then `adb install -r app\build\outputs\apk\release\app-release.apk`.)*
+
+Push your personal ISO to the app's external files directory:
+```powershell
+adb push "C:\path\to\ac5.iso" /sdcard/Android/data/com.ac5recomp.android/files/ac5.iso
+```
+
+---
+
+## Windows / Desktop Build & Play (Upstream Guide)
+
+Every change in this fork maintains Desktop (`ac5` and `gsreplay`) target parity.
+
+### What you need
 
 - **The game.** The US release, serial SLUS-20851, as an ISO or as the extracted disc files. Other regions won't work because the config files are tied to addresses in the US executable.
-- **64-bit Windows** and a GPU with a Vulkan driver. I build and play on Windows 10.
+- **64-bit Windows** and a GPU with a Vulkan driver.
 - **[MSYS2](https://www.msys2.org)**, for GCC and SDL3. In the MSYS2 UCRT64 shell run:
 
-  ```
+  ```powershell
   pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-sdl3 mingw-w64-ucrt-x86_64-pkgconf
   ```
 
   It has to be GCC 15 or newer. The generated code relies on guaranteed tail calls (`[[gnu::musttail]]`), and with an older compiler you get a CMake warning and an exe that can run out of stack.
 - **CMake** 3.20 or newer, and **Ninja** (`pip install ninja` is the easiest way to get it).
 - **The [Vulkan SDK](https://vulkan.lunarg.com)**. The build uses its `glslc` to compile the shaders.
-- **Python 3.** Only the standard library is used, there's nothing to pip install. I'm on 3.12.
+- **Python 3.** Only the standard library is used, there's nothing to pip install.
 
-## Step 1: get the executable off the disc
+### Step 1: get the executable off the disc
 
 The recompiler only needs one file from the disc, `SLUS_208.51`, which is the game's main executable. It's in the root of the ISO. Mount the ISO in Explorer (double-click it) or open it with 7-Zip, and copy that file somewhere.
 
@@ -43,9 +105,9 @@ C3594227605307806592416DBD723BF5771952E279EE281A40DA305426667385
 
 The file should also be exactly 3,634,092 bytes. If the hash doesn't match, stop here. You've got a different region or a modified executable, and the recompile won't line up with the config files.
 
-Keep the ISO around. The executable is just the code, the game still loads its models, textures, sound and movies off the disc while you play.
+Keep the ISO around. The executable is just the code; the game still loads its models, textures, sound, and movies off the disc while you play.
 
-## Step 2: set up a terminal
+### Step 2: set up a terminal
 
 Everything from here on is PowerShell, run from the root of this repo. Put MSYS2's UCRT64 `bin` folder at the front of your PATH first, so CMake can find `gcc` and `pkg-config`:
 
@@ -55,7 +117,7 @@ $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
 
 That only applies to the window you're in. Change the path if MSYS2 isn't installed in `C:\msys64`. If you only just installed the Vulkan SDK, open a new terminal so it picks up the `VULKAN_SDK` variable.
 
-## Step 3: recompile
+### Step 3: recompile
 
 ```powershell
 $env:PYTHONPATH = "tools"
@@ -68,30 +130,24 @@ python -m ps2recomp "C:\path\to\SLUS_208.51" -o generated `
     --hooks config/hooks.json
 ```
 
+*(On Windows you can also run `.\scripts\recomp_ac5.ps1 -ElfPath "C:\path\to\SLUS_208.51"`.)*
+
 This takes about 15 seconds, and the last line should be:
 
 ```
 emitted 10742 functions into 43 files in 15.0s
 ```
 
-(the time will be different for you). That gives you a `generated/` folder of about 50 MB:
+That gives you a `generated/` folder of about 50 MB:
 
 - `ps2_code_0000.c` through `ps2_code_0042.c`: the recompiled functions
-- `ps2_func_table.c` and `ps2_funcs.h`: the address to function table the runtime dispatches through
+- `ps2_func_table.c` and `ps2_funcs.h`: the address-to-function table the runtime dispatches through
 - `ps2_symbols.c`: names for the functions that have one
 - `ps2_image.bin`: the executable's memory image, which the runtime loads at startup (`ps2_image.c` just records where it goes and how big it is)
 
-Use all of those flags. There's a shorter version with only `--ida-db` sitting in an error message in `CMakeLists.txt`, don't go by that one. It does produce code that compiles, but it leaves out the overrides and hooks, and the game won't work without them. The overrides replace SDK functions that talk to hardware the PC doesn't have (SIF RPC, the CD drive, the pads and so on) with native handlers in `runtime/src/ps2_hle_*.c`. Recompile those faithfully and the game just sits there waiting on hardware that never answers.
+Use all of those flags (the overrides and hooks are required for SIF RPC, CDVD, pads, and native handlers in `runtime/src/ps2_hle_*.c`). Add `--comments` if you want the original MIPS instructions written next to each line.
 
-The rest, in short:
-
-- `ida_db.json` and `ida_seeds.json` are function boundaries and entry points exported from IDA. When I tested the recompiler on the SDK sample programs, it found roughly two thirds of the functions on its own and about 97% with the IDA data.
-- `sdk_symbols.json` names the PS2 SDK functions linked into the game, found by signature matching. `manual_symbols.json` is the handful the matcher couldn't place.
-- `hooks.json` hangs native handlers off a few of the game's own functions (scene changes, file opens, sound loading, the radio queue). They run first, then the original code carries on as normal.
-
-If you want to actually read the output, add `--comments`. Every line then gets the original MIPS instruction written next to it. The files come out about half again as big, but the code is exactly the same.
-
-## Step 4: build
+### Step 4: build
 
 ```powershell
 cmake -S . -B build/gcc -G Ninja -DCMAKE_BUILD_TYPE=Release `
@@ -100,9 +156,7 @@ cmake -S . -B build/gcc -G Ninja -DCMAKE_BUILD_TYPE=Release `
 cmake --build build/gcc
 ```
 
-The shaders get compiled into a `shaders` folder right next to `ac5.exe`, and that's where the game looks for them. If you ever move the exe somewhere else, take that folder with it.
-
-Give it some time. Every generated file is basically one gigantic function and GCC takes its time with them. It takes me 3 to 5 minutes on a 12-thread CPU. There shouldn't be any warnings.
+The shaders get compiled into a `shaders` folder right next to `ac5.exe`, and that's where the game looks for them. Build time is typically 3 to 5 minutes on a multi-core CPU because each generated file is one large C function.
 
 When it's done you'll have:
 
@@ -110,7 +164,7 @@ When it's done you'll have:
 - `build/gcc/shaders/`: the compiled shaders
 - `build/gcc/gsreplay.exe`: a dev tool that replays graphics captures, not needed to play
 
-## Step 5: play
+### Step 5: play
 
 Still in the repo root:
 
@@ -120,23 +174,21 @@ Still in the repo root:
 
 - `--data` is the folder that has `ps2_image.bin` in it, so `generated`.
 - `--disc` takes the ISO or a folder with the extracted disc.
-- `--watchdog 0` switches the watchdog off. Normally the runtime gives up if the game hasn't delivered a frame in 10 seconds. That's useful when something's hung during debugging, not so much when you're playing.
+- `--watchdog 0` switches the watchdog off so the runtime doesn't exit during long pauses.
 
-The window stays black for about 20 seconds before the first picture. That's normal, give it a moment. The log goes to stderr. In PowerShell 7 you can save it by sticking `2> ac5_log.txt` on the end. The older Windows PowerShell 5.1 mangles stderr when you redirect it like that, so if that's what you have, run the same command from `cmd` instead. `--verbose` makes it log a lot more (and it really is a lot).
+If you start `ac5.exe` outside that terminal, copy `SDL3.dll` and `libwinpthread-1.dll` from `C:\msys64\ucrt64\bin` into `build\gcc` next to `ac5.exe`.
 
-If you start `ac5.exe` from anywhere other than that terminal (double-clicking it in Explorer, say), Windows won't be able to find the SDL3 and pthread DLLs. Copy `SDL3.dll` and `libwinpthread-1.dll` from `C:\msys64\ucrt64\bin` into `build\gcc`, next to `ac5.exe`, and it'll start from anywhere. `vulkan-1.dll` already comes with your graphics driver. Keep in mind it still needs `--data` and `--disc`, so a shortcut with those arguments filled in is the easiest way to launch it outside a terminal.
+Where your files are stored:
 
-Where your stuff goes:
+- Saves go to `saves/` inside your launch directory (set `PS2_SAVE_DIR` to override). These use this runtime's own format, not PCSX2 memory cards.
+- Settings are saved to `ac5_settings.ini`.
+- Compiled graphics pipelines are cached in `ac5_pipelines.cache` and `ac5_pipelines.keys`.
 
-- Saves are written to a `saves` folder inside whatever folder you started the game from. The memory card files get created the first time the game touches them. Set `PS2_SAVE_DIR` if you want them somewhere else. These are this runtime's own format, not PCSX2 memory cards, so you can't bring saves over from an emulator.
-- Settings are saved to `ac5_settings.ini` next to `ac5.exe`.
-- Compiled graphics pipelines are cached in `ac5_pipelines.cache` and `ac5_pipelines.keys` next to `ac5.exe`, so a state that was compiled once doesn't cause a stutter the next time it shows up. Deleting them is harmless, they just get rebuilt.
+### Controls (Desktop)
 
-### Controls
+Controllers go through SDL, so anything SDL recognizes as a gamepad works automatically.
 
-Controllers go through SDL, so anything SDL recognizes as a gamepad should just work. Buttons map by position: the bottom face button is Cross, right is Circle, left is Square, top is Triangle. Bumpers are L1/R1, triggers are L2/R2, clicking the sticks gives L3/R3, and Back and Start are Select and Start.
-
-Keyboard defaults:
+Keyboard defaults (rebindable via **F4** Settings Menu):
 
 | PS2 | Keyboard |
 | --- | --- |
@@ -144,103 +196,76 @@ Keyboard defaults:
 | Cross, Circle, Square, Triangle | X, S, Z, A |
 | L1, R1 | Q, E |
 | L2, R2 | 1, 3 |
-| Left stick | Numpad 8, 4, 2, 6 (W also works for up) |
+| Left stick | Numpad 8, 4, 2, 6 (`W` also works for up) |
 | Start, Select | Enter, Right Shift |
 
-You can rebind all of it in the settings menu.
+- **F4**: Toggle settings menu
+- **F11** / **Alt+Enter**: Toggle fullscreen
+- **Esc**: Quit (or close settings menu)
+- **F6–F10**: Debugging hotkeys (captures / draw trace / state dump)
 
-Other keys:
-
-- **F4** opens and closes the settings menu
-- **F11** or **Alt+Enter** toggles fullscreen
-- **Esc** quits, or closes the settings menu if it's open
-- **F6 to F10** are debugging hotkeys (captures and state dumps), you can ignore them
+---
 
 ## Mods
 
-Mods go in a `mods` folder in whatever folder you start the game from, one folder per mod. Nothing gets repacked or rebuilt. The game reads its files through a layered file system, and a mod is just another layer on top of the disc. That works the same with the ISO and with extracted disc files.
+Mods go in a `mods/` folder in your launch directory, one folder per mod. See `mods/README.md` for full details and `runtime/include/ac5mod.h` for the documented Lua API.
 
 A mod can:
 
-- replace files, including files inside `DATA.PAC`, by dropping them in its `files/` folder under the name the game uses for them
-- change the game's named tuning values with a `params.txt`
-- apply PCSX2 `.pnach` patches that change data (code patches can't work on recompiled code, and get refused with a message)
-- run Lua scripts that hook the game's functions, read and write its memory, react to frames and scene changes, and rewrite the controller input
-- run native code from a DLL, but only if its `mod.toml` says `native = true`
+- Replace files, including files inside `DATA.PAC`, under `files/`
+- Adjust named tuning parameters with `params.txt`
+- Apply data-only `.pnach` patches
+- Run Lua scripts that hook game functions, read/write RDRAM, and rewrite pad input
+- Run native C/C++ plugins when `mod.toml` sets `native = true`
 
-`mods/README.md` explains all of it. The Lua API is `runtime/include/ac5mod.h`, and that header stays documented on purpose.
+Set `PS2_NO_MODS=1` to disable mods for troubleshooting, or `PS2_MOD_DIR` to load mods from a custom path. Use `python -m modkit export_names` / `extract` (`PYTHONPATH=tools`) and `python tools/make_test_mods.py` for disc-derived mod tooling.
 
-To name files inside `DATA.PAC` you need `config/pac_names.txt`, which is already in the repo. If you want to rebuild it, `python -m modkit.export_names` generates it from `datapack.bin` in the PS4 release. `python -m modkit extract` pulls files out of the archive under the same names, so you have something to start from. Both need `PYTHONPATH` pointing at `tools`.
+---
 
-If the game misbehaves, set `PS2_NO_MODS=1` first. That turns the whole mod layer off, and if the problem is still there, it isn't a mod. `PS2_MOD_DIR` loads mods from a different folder. The log ends with a summary of every mod, conflict, hook and patch.
+## Optional: Recompile VU1 Microprograms
 
-`tests/mods` has the mods I test the mod layer with. `python tools/make_test_mods.py` adds the ones that need files from your own disc, because those can't be in the repo.
+Native rendering (`runtime/src/rn/`) replaces the common 3D VU1 programs directly; the remaining programs are interpreted or can be recompiled with `tools/vurecomp`:
 
-## Optional: recompile the VU1 microprograms as well
-
-The PS2's VU1 runs small vector programs that the game uploads to it while it's running. They aren't in the executable as code, so `ps2recomp` never sees them. The ones the native renderer has replaced never run at all, and by default the runtime interprets the rest. You can record the ones the game really uses and compile those to C too, which is faster for whatever the native renderer doesn't cover yet.
-
-1. Record them. Set the census variable and play like normal:
-
-   ```powershell
-   $env:PS2_VU_CENSUS = "1"
-   .\build\gcc\ac5.exe --data generated --disc "C:\path\to\game.iso" --watchdog 0
-   ```
-
-   Get through the menus and into a mission, because some of the programs only get uploaded once you're actually flying. A short run that never leaves the menus only records the menu programs. Quit with Esc when you're done, and on the way out it writes `out\vu_programs\` (a `manifest.json` plus a `.bin` for each program).
-
-2. Turn them into C. `PYTHONPATH` still needs to point at `tools` for this:
-
+1. Record with `$env:PS2_VU_CENSUS = "1"` during gameplay -> writes `out\vu_programs\`.
+2. Generate C include:
    ```powershell
    Remove-Item Env:PS2_VU_CENSUS
+   $env:PYTHONPATH = "tools"
    python -m vurecomp --programs out/vu_programs -o generated/ps2_vu1_progs.inc
    ```
+3. Touch `runtime\src\ps2_vu.c` (`(Get-Item runtime\src\ps2_vu.c).LastWriteTime = Get-Date`) and rebuild.
 
-   `python -m vurecomp --programs out/vu_programs --stats` shows what got recorded, if you're curious.
+---
 
-3. Rebuild. There's a catch here: Ninja won't notice the new file on its own, because `ps2_vu.c` only includes it if it exists and nothing depended on it before. A plain `cmake --build` just says "no work to do". Touch `ps2_vu.c` first so it gets recompiled:
+## Repository Layout
 
-   ```powershell
-   (Get-Item runtime\src\ps2_vu.c).LastWriteTime = Get-Date
-   cmake --build build/gcc
-   ```
+- `android/`: Android Gradle / Kotlin-free `SDLActivity` Java wrapper (`AC5Activity.java`), manifest, and resources
+- `runtime/`: Console runtime (GS/Vulkan, VU, IPU, SPU2/NuStream, kernel/HLE, UI, touch overlay, ADB agent bridge)
+- `runtime/src/rn/`: Native 3D/HUD/sky/sun renderer
+- `runtime/shaders/`: GLSL shaders compiled into SPIR-V at build time
+- `tools/ps2recomp/` & `tools/vurecomp/`: MIPS and VU1 static recompilers
+- `tools/modkit/`: `DATA.PAC` extraction and name tools
+- `config/`: IDA exports, symbol tables, overrides, and hooks
+- `scripts/`: PowerShell helpers for Windows (`recomp_ac5.ps1`, `ac5_adb.ps1`, `live_patch.ps1`)
+- `third_party/imgui/` & `third_party/lua/`: Dear ImGui & Lua 5.4.9 (plus untracked `third_party/SDL3/` checkout for Android)
+- `mods/` & `tests/mods/`: Mod directory and mod-layer test fixtures
+- `generated/`: Local recompiler output (gitignored)
 
-Next time the game draws something with the VU1, the log should get a line like `vu1: 15 recompiled microprograms available` (15 is what a census through a full mission gave me, yours depends on how far you played). If you ever want to compare against the interpreter, set `PS2_VU_RECOMP=0`.
-
-## Regenerating the config files
-
-You don't need to. Everything in `config/` is already generated and committed, so you don't need IDA or the PS2 SDK to build. If you want to redo them anyway:
-
-- `tools/ida/export_db.py` and `tools/ida/export_seeds.py` are IDA scripts that produce `ida_db.json` and `ida_seeds.json`.
-- `tools/identify_sdk.py` rebuilds `sdk_symbols.json` by matching the game against the SDK's EE libraries. Point `PS2SDK_DIR` at your SDK and `AC5_DISC` at the extracted disc folder first.
-
-## What's in here
-
-- `tools/ps2recomp/`: the recompiler (ELF in, C out)
-- `tools/vurecomp/`: the VU1 microprogram recompiler
-- `tools/`: test and check scripts
-- `runtime/`: everything that stands in for the console, plus the settings menu and the mod layer
-- `runtime/src/rn/`: the native renderer
-- `runtime/shaders/`: the GLSL shaders, compiled at build time
-- `config/`: the IDA export, symbol tables, overrides and hooks
-- `third_party/imgui/`: Dear ImGui, used for the settings menu
-- `third_party/lua/`: Lua 5.4.9, used for mod scripts
-- `tools/modkit/`: reads `DATA.PAC` by file name
-- `mods/`: where mods go, see `mods/README.md`
-- `tests/mods/`: the mods the mod layer is tested with
-- `generated/`: the recompiler's output, which you create in step 3
+---
 
 ## Troubleshooting
 
-- **CMake says `Cannot find source file: .../generated/ps2_func_table.c`.** You haven't done step 3 yet, or the output went somewhere other than `generated`.
-- **CMake can't find Vulkan, `sdl3` or `glslc`.** Either the PATH line from step 2 didn't run in that window, the MSYS2 packages or the Vulkan SDK aren't installed, or the terminal was already open when you installed the SDK.
-- **CMake warns that the compiler has no musttail attribute.** Your GCC is too old, you need 15 or newer.
-- **ac5.exe won't start and complains about a missing DLL.** See the DLL note in step 5.
-- **The log says `vk: cannot open shader`.** The `shaders` folder isn't next to `ac5.exe` anymore. Put it back, or set `PS2_SHADER_DIR` to wherever the `.spv` files are.
-- **The game quits by itself with `==== WATCHDOG: the guest delivered no field for 10 seconds`.** You left out `--watchdog 0`.
+- **CMake says `Cannot find source file: .../generated/ps2_func_table.c`:** Run the recompiler step (`recomp_ac5.ps1` / `ps2recomp`) first.
+- **Android build cannot find SDL3:** Clone SDL3 into `third_party/SDL3` (`release-3.4.x` branch).
+- **CMake can't find Vulkan, `sdl3`, or `glslc` (Desktop):** Verify MSYS2 UCRT64 `bin` is in `PATH` and `VULKAN_SDK` is set in a fresh terminal.
+- **Compiler warns `no musttail attribute`:** Upgrade to GCC 15+ (Desktop) or Android NDK r27+ / Clang 18+ (Android).
+- **`vk: cannot open shader`:** Keep the compiled `shaders/` directory next to `ac5.exe` (or set `PS2_SHADER_DIR`).
+- **`WATCHDOG: the guest delivered no field for 10 seconds`:** Pass `--watchdog 0` on Desktop.
 
-## Legal
+---
 
-Ace Combat is a trademark of Bandai Namco Entertainment. This project isn't affiliated with or endorsed by them in any way. No game files are included, and I won't share any, so please don't ask.
+## Legal & Credits
 
-The code in this repo is released under the Apache License 2.0, see `LICENSE`. Dear ImGui is MIT licensed and keeps its own license in `third_party/imgui/LICENSE.txt`. Lua is MIT licensed too, see `third_party/lua/LICENSE.html`.
+- **Base Static Recompilation Project:** [sal063/Ace-Combat-5-Static-recompilation](https://github.com/sal063/Ace-Combat-5-Static-recompilation) (Apache License 2.0).
+- **Trademark Notice:** *Ace Combat* is a trademark of Bandai Namco Entertainment. This unofficial project is not affiliated with or endorsed by Bandai Namco Entertainment. No copyrighted game files are included.
+- **Third-Party Licenses:** Repository source code is released under the **Apache License 2.0** (see [LICENSE](LICENSE)). Dear ImGui is MIT licensed ([third_party/imgui/LICENSE.txt](third_party/imgui/LICENSE.txt)), Lua is MIT licensed ([third_party/lua/LICENSE.html](third_party/lua/LICENSE.html)), and SDL3 (fetched separately) is licensed under the zlib License.

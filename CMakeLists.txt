@@ -15,24 +15,36 @@ set(CMAKE_C_FLAGS_RELEASE "-O2")
 set(CMAKE_CXX_FLAGS_RELEASE "-O2")
 
 option(PS2_DIAG "compile the entry histogram and the guest-store watch in" OFF)
+option(PS2_ANDROID_STUB "Build Android smoke-test stub when generated/ is absent" OFF)
+
+if(ANDROID)
+  option(PS2_HOOK_ENTRIES "patchable entry sleds in generated code, for mod hooks" OFF)
+else()
+  option(PS2_HOOK_ENTRIES "patchable entry sleds in generated code, for mod hooks" ON)
+endif()
 
 find_package(Threads REQUIRED)
 
-find_package(Vulkan REQUIRED)
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(SDL3 REQUIRED sdl3)
+if(NOT ANDROID)
+  find_package(Vulkan REQUIRED)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(SDL3 REQUIRED sdl3)
+endif()
 
 set(PS2_GENERATED_DIR "generated" CACHE STRING
     "recompiler output directory, relative to the source tree")
 set(GEN_DIR "${CMAKE_SOURCE_DIR}/${PS2_GENERATED_DIR}")
 
-file(GLOB GENERATED_SOURCES CONFIGURE_DEPENDS "${GEN_DIR}/ps2_code_*.c")
-list(APPEND GENERATED_SOURCES
-     "${GEN_DIR}/ps2_func_table.c"
-     "${GEN_DIR}/ps2_image.c"
-     "${GEN_DIR}/ps2_symbols.c")
-
-if(NOT GENERATED_SOURCES)
+if(EXISTS "${GEN_DIR}/ps2_func_table.c")
+  file(GLOB GENERATED_SOURCES CONFIGURE_DEPENDS "${GEN_DIR}/ps2_code_*.c")
+  list(APPEND GENERATED_SOURCES
+       "${GEN_DIR}/ps2_func_table.c"
+       "${GEN_DIR}/ps2_image.c"
+       "${GEN_DIR}/ps2_symbols.c")
+elseif(ANDROID AND PS2_ANDROID_STUB)
+  message(STATUS "PS2_ANDROID_STUB=ON and no generated/ found; building Android smoke-test stub")
+  set(GENERATED_SOURCES "${CMAKE_SOURCE_DIR}/runtime/src/ps2_stub_gen.c")
+else()
   message(FATAL_ERROR
     "No generated sources. Run:\n"
     "  python -m ps2recomp <elf> -o generated --ida-db config/ida_db.json")
@@ -70,6 +82,10 @@ set(RUNTIME_SOURCES
     runtime/src/ps2_params.c
     runtime/src/ps2_lua.c
     runtime/src/ps2_ui.cpp
+    runtime/src/ps2_ui_mobile.cpp
+    runtime/src/ps2_android.c
+    runtime/src/ps2_android_agent.cpp
+    runtime/src/ps2_touch.cpp
     runtime/src/rn/rn_census.c
     runtime/src/rn/rn_2d.c
     runtime/src/rn/rn_dump.c
@@ -112,16 +128,6 @@ set(IMGUI_SOURCES
 set_source_files_properties(${IMGUI_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
 list(APPEND RUNTIME_SOURCES ${IMGUI_SOURCES})
 
-add_executable(ac5 ${RUNTIME_SOURCES} ${GENERATED_SOURCES})
-target_include_directories(ac5 PRIVATE runtime/include "${GEN_DIR}"
-                                       ${IMGUI_DIR} ${IMGUI_DIR}/backends
-                                       ${SDL3_INCLUDE_DIRS} ${Vulkan_INCLUDE_DIRS})
-target_link_directories(ac5 PRIVATE ${SDL3_LIBRARY_DIRS})
-target_link_libraries(ac5 PRIVATE Threads::Threads m ${CMAKE_DL_LIBS}
-                                  ${SDL3_LIBRARIES} Vulkan::Vulkan lua54)
-target_link_options(ac5 PRIVATE -static-libstdc++ -static-libgcc)
-
-option(PS2_HOOK_ENTRIES "patchable entry sleds in generated code, for mod hooks" ON)
 set(GEN_COMPILE_OPTIONS "${GEN_OPT}" "-DPS2_GENERATED_CODE=1")
 if(PS2_HOOK_ENTRIES)
   list(APPEND GEN_COMPILE_OPTIONS "-fpatchable-function-entry=8")
@@ -132,56 +138,110 @@ set_source_files_properties(${GENERATED_SOURCES} PROPERTIES
 set(HOT_SOURCES runtime/src/ps2_vu.c runtime/src/ps2_gs.c runtime/src/ps2_hw.c)
 set_source_files_properties(${HOT_SOURCES} PROPERTIES COMPILE_OPTIONS "-O3")
 
-if(PS2_DIAG)
-  target_compile_definitions(ac5 PRIVATE PS2_DIAG=1)
+if(ANDROID)
+  set(PS2_SDL3_DIR "${CMAKE_SOURCE_DIR}/third_party/SDL3" CACHE PATH "Path to SDL3 source tree")
+  if(EXISTS "${PS2_SDL3_DIR}/CMakeLists.txt")
+    set(SDL_SHARED ON CACHE BOOL "" FORCE)
+    set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+    set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+    add_subdirectory("${PS2_SDL3_DIR}" "${CMAKE_BINARY_DIR}/SDL3" EXCLUDE_FROM_ALL)
+    if(TARGET SDL3-shared)
+      set_target_properties(SDL3-shared PROPERTIES LINKER_LANGUAGE CXX)
+      target_link_libraries(SDL3-shared PRIVATE c++_shared)
+    endif()
+  else()
+    find_package(SDL3 REQUIRED CONFIG)
+  endif()
+
+  add_library(main SHARED ${RUNTIME_SOURCES} ${GENERATED_SOURCES})
+  target_include_directories(main PRIVATE runtime/include "${GEN_DIR}"
+                                          ${IMGUI_DIR} ${IMGUI_DIR}/backends)
+  target_link_libraries(main PRIVATE SDL3::SDL3 vulkan log android c++_shared
+                                     Threads::Threads m ${CMAKE_DL_LIBS} lua54)
+  target_compile_definitions(main PRIVATE VK_USE_PLATFORM_ANDROID_KHR=1 _GNU_SOURCE=1)
+  if(PS2_DIAG)
+    target_compile_definitions(main PRIVATE PS2_DIAG=1)
+  endif()
+  target_compile_options(main PRIVATE
+      -fno-strict-aliasing
+      -fwrapv
+      -Wall -Wextra
+      -Wno-unused-parameter -Wno-unused-variable -Wno-unused-but-set-variable
+      $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
+else()
+  add_executable(ac5 ${RUNTIME_SOURCES} ${GENERATED_SOURCES})
+  target_include_directories(ac5 PRIVATE runtime/include "${GEN_DIR}"
+                                         ${IMGUI_DIR} ${IMGUI_DIR}/backends
+                                         ${SDL3_INCLUDE_DIRS} ${Vulkan_INCLUDE_DIRS})
+  target_link_directories(ac5 PRIVATE ${SDL3_LIBRARY_DIRS})
+  target_link_libraries(ac5 PRIVATE Threads::Threads m ${CMAKE_DL_LIBS}
+                                    ${SDL3_LIBRARIES} Vulkan::Vulkan lua54)
+  target_link_options(ac5 PRIVATE -static-libstdc++ -static-libgcc)
+
+  if(PS2_DIAG)
+    target_compile_definitions(ac5 PRIVATE PS2_DIAG=1)
+  endif()
+
+  target_compile_options(ac5 PRIVATE
+      -fno-strict-aliasing
+      -fwrapv
+      -Wall -Wextra
+      -Wno-unused-parameter -Wno-unused-variable -Wno-unused-but-set-variable
+      $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
+
+  set(REPLAY_SOURCES ${RUNTIME_SOURCES})
+  list(REMOVE_ITEM REPLAY_SOURCES runtime/src/ps2_main.c
+                                  runtime/src/ps2_lua.c
+                                  runtime/src/ps2_modapi.c
+                                  runtime/src/ps2_mod.c
+                                  runtime/src/ps2_hook.c
+                                  runtime/src/ps2_patch.c
+                                  runtime/src/ps2_params.c
+                                  runtime/src/rn/rn_intent.c
+                                  runtime/src/rn/rn_fixes.c
+                                  runtime/src/rn/rn_tap.c)
+  list(APPEND REPLAY_SOURCES runtime/src/ps2_replay.c)
+
+  add_executable(gsreplay ${REPLAY_SOURCES})
+  target_include_directories(gsreplay PRIVATE runtime/include "${GEN_DIR}"
+                                              "${LUA_DIR}"
+                                              ${IMGUI_DIR} ${IMGUI_DIR}/backends
+                                              ${SDL3_INCLUDE_DIRS}
+                                              ${Vulkan_INCLUDE_DIRS})
+  target_link_directories(gsreplay PRIVATE ${SDL3_LIBRARY_DIRS})
+  target_link_libraries(gsreplay PRIVATE Threads::Threads m
+                                         ${SDL3_LIBRARIES} Vulkan::Vulkan)
+  target_link_options(gsreplay PRIVATE -static-libstdc++ -static-libgcc)
+  if(PS2_DIAG)
+    target_compile_definitions(gsreplay PRIVATE PS2_DIAG=1)
+  endif()
+
+  target_compile_options(gsreplay PRIVATE
+      -fno-strict-aliasing -fwrapv
+      -Wall -Wextra
+      -Wno-unused-parameter -Wno-unused-variable -Wno-unused-but-set-variable
+      $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
 endif()
 
-target_compile_options(ac5 PRIVATE
-    -fno-strict-aliasing
-    -fwrapv
-    -Wall -Wextra
-    -Wno-unused-parameter -Wno-unused-variable -Wno-unused-but-set-variable
-    $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
-
-set(REPLAY_SOURCES ${RUNTIME_SOURCES})
-list(REMOVE_ITEM REPLAY_SOURCES runtime/src/ps2_main.c
-                                runtime/src/ps2_lua.c
-                                runtime/src/ps2_modapi.c
-                                runtime/src/ps2_mod.c
-                                runtime/src/ps2_hook.c
-                                runtime/src/ps2_patch.c
-                                runtime/src/ps2_params.c
-                                runtime/src/rn/rn_intent.c
-                                runtime/src/rn/rn_fixes.c
-                                runtime/src/rn/rn_tap.c)
-list(APPEND REPLAY_SOURCES runtime/src/ps2_replay.c)
-
-add_executable(gsreplay ${REPLAY_SOURCES})
-target_include_directories(gsreplay PRIVATE runtime/include "${GEN_DIR}"
-                                            "${LUA_DIR}"
-                                            ${IMGUI_DIR} ${IMGUI_DIR}/backends
-                                            ${SDL3_INCLUDE_DIRS}
-                                            ${Vulkan_INCLUDE_DIRS})
-target_link_directories(gsreplay PRIVATE ${SDL3_LIBRARY_DIRS})
-target_link_libraries(gsreplay PRIVATE Threads::Threads m
-                                       ${SDL3_LIBRARIES} Vulkan::Vulkan)
-target_link_options(gsreplay PRIVATE -static-libstdc++ -static-libgcc)
-if(PS2_DIAG)
-  target_compile_definitions(gsreplay PRIVATE PS2_DIAG=1)
-endif()
-
-target_compile_options(gsreplay PRIVATE
-    -fno-strict-aliasing -fwrapv
-    -Wall -Wextra
-    -Wno-unused-parameter -Wno-unused-variable -Wno-unused-but-set-variable
-    $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
-
-find_program(GLSLC glslc HINTS "$ENV{VULKAN_SDK}/Bin")
+find_program(GLSLC glslc
+  HINTS
+    "${ANDROID_NDK}/shader-tools/windows-x86_64"
+    "${ANDROID_NDK}/shader-tools/linux-x86_64"
+    "${ANDROID_NDK}/shader-tools/darwin-x86_64"
+    "${CMAKE_ANDROID_NDK}/shader-tools/windows-x86_64"
+    "${CMAKE_ANDROID_NDK}/shader-tools/linux-x86_64"
+    "${CMAKE_ANDROID_NDK}/shader-tools/darwin-x86_64"
+    "$ENV{ANDROID_NDK_HOME}/shader-tools/windows-x86_64"
+    "$ENV{VULKAN_SDK}/Bin")
 if(NOT GLSLC)
-  message(FATAL_ERROR "glslc not found; it ships with the Vulkan SDK")
+  message(FATAL_ERROR "glslc not found; it ships with the Vulkan SDK or Android NDK shader-tools")
 endif()
 
-set(SHADER_OUT "${CMAKE_BINARY_DIR}/shaders")
+if(ANDROID AND DEFINED PS2_ANDROID_ASSETS_DIR)
+  set(SHADER_OUT "${PS2_ANDROID_ASSETS_DIR}/shaders")
+else()
+  set(SHADER_OUT "${CMAKE_BINARY_DIR}/shaders")
+endif()
 file(MAKE_DIRECTORY "${SHADER_OUT}")
 set(SPV_FILES)
 foreach(SH gs.vert gs.frag gs_zcopy.frag colclip.frag present.vert present.frag
@@ -194,16 +254,69 @@ foreach(SH gs.vert gs.frag gs_zcopy.frag colclip.frag present.vert present.frag
     COMMENT "glslc ${SH}")
   list(APPEND SPV_FILES "${SHADER_OUT}/${SH}.spv")
 endforeach()
+foreach(SH gs mesh)
+  add_custom_command(
+    OUTPUT "${SHADER_OUT}/${SH}_nodual.frag.spv"
+    COMMAND "${GLSLC}" -O -DNO_DUAL_SRC_BLEND "${CMAKE_SOURCE_DIR}/runtime/shaders/${SH}.frag"
+            -o "${SHADER_OUT}/${SH}_nodual.frag.spv"
+    DEPENDS "${CMAKE_SOURCE_DIR}/runtime/shaders/${SH}.frag"
+    COMMENT "glslc ${SH}.frag (-DNO_DUAL_SRC_BLEND)")
+  list(APPEND SPV_FILES "${SHADER_OUT}/${SH}_nodual.frag.spv")
+  add_custom_command(
+    OUTPUT "${SHADER_OUT}/${SH}_opaque.frag.spv"
+    COMMAND "${GLSLC}" -O -DNO_DISCARD "${CMAKE_SOURCE_DIR}/runtime/shaders/${SH}.frag"
+            -o "${SHADER_OUT}/${SH}_opaque.frag.spv"
+    DEPENDS "${CMAKE_SOURCE_DIR}/runtime/shaders/${SH}.frag"
+    COMMENT "glslc ${SH}.frag (-DNO_DISCARD)")
+  list(APPEND SPV_FILES "${SHADER_OUT}/${SH}_opaque.frag.spv")
+  add_custom_command(
+    OUTPUT "${SHADER_OUT}/${SH}_nodual_opaque.frag.spv"
+    COMMAND "${GLSLC}" -O -DNO_DUAL_SRC_BLEND -DNO_DISCARD "${CMAKE_SOURCE_DIR}/runtime/shaders/${SH}.frag"
+            -o "${SHADER_OUT}/${SH}_nodual_opaque.frag.spv"
+    DEPENDS "${CMAKE_SOURCE_DIR}/runtime/shaders/${SH}.frag"
+    COMMENT "glslc ${SH}.frag (-DNO_DUAL_SRC_BLEND -DNO_DISCARD)")
+  list(APPEND SPV_FILES "${SHADER_OUT}/${SH}_nodual_opaque.frag.spv")
+endforeach()
+add_custom_command(
+  OUTPUT "${SHADER_OUT}/mesh_noclip.vert.spv"
+  COMMAND "${GLSLC}" -O -DNO_CLIP_DISTANCE "${CMAKE_SOURCE_DIR}/runtime/shaders/mesh.vert"
+          -o "${SHADER_OUT}/mesh_noclip.vert.spv"
+  DEPENDS "${CMAKE_SOURCE_DIR}/runtime/shaders/mesh.vert"
+  COMMENT "glslc mesh.vert (-DNO_CLIP_DISTANCE)")
+list(APPEND SPV_FILES "${SHADER_OUT}/mesh_noclip.vert.spv")
 add_custom_target(shaders ALL DEPENDS ${SPV_FILES})
-add_dependencies(ac5 shaders)
-add_dependencies(gsreplay shaders)
+
+if(ANDROID)
+  add_dependencies(main shaders)
+  if(DEFINED PS2_ANDROID_ASSETS_DIR AND EXISTS "${GEN_DIR}/ps2_image.bin")
+    add_custom_command(
+      OUTPUT "${PS2_ANDROID_ASSETS_DIR}/ps2_image.bin"
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${PS2_ANDROID_ASSETS_DIR}"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              "${GEN_DIR}/ps2_image.bin" "${PS2_ANDROID_ASSETS_DIR}/ps2_image.bin"
+      DEPENDS "${GEN_DIR}/ps2_image.bin"
+      COMMENT "Copying ps2_image.bin into Android assets")
+    add_custom_target(copy_ps2_image ALL DEPENDS "${PS2_ANDROID_ASSETS_DIR}/ps2_image.bin")
+    add_dependencies(main copy_ps2_image)
+  endif()
+else()
+  add_dependencies(ac5 shaders)
+  add_dependencies(gsreplay shaders)
+endif()
 
 include(CheckCSourceCompiles)
 set(CMAKE_REQUIRED_FLAGS "-std=c23")
-check_c_source_compiles("
-void g(void){}
-void f(void){ [[gnu::musttail]] return g(); }
-int main(void){ f(); return 0; }" HAVE_MUSTTAIL)
+if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+  check_c_source_compiles("
+  void g(void){}
+  void f(void){ __attribute__((musttail)) return g(); }
+  int main(void){ f(); return 0; }" HAVE_MUSTTAIL)
+else()
+  check_c_source_compiles("
+  void g(void){}
+  void f(void){ [[gnu::musttail]] return g(); }
+  int main(void){ f(); return 0; }" HAVE_MUSTTAIL)
+endif()
 if(NOT HAVE_MUSTTAIL)
   message(WARNING
     "This compiler has no musttail attribute. Cross-function guest loops will "

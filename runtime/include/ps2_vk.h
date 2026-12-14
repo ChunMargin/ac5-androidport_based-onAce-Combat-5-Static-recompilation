@@ -69,6 +69,10 @@ enum { PS2_VK_POINTS = 0, PS2_VK_LINES = 1, PS2_VK_TRIANGLES = 2 };
 int  ps2_vk_enabled(void);
 int  ps2_vk_closed(void);
 
+int  ps2_video_init_inline(const char *title, int width, int height);
+void ps2_video_run_inline(void);
+void ps2_video_request_stop(void);
+
 void ps2_vk_draw(int topology, const ps2_vk_state *st,
                  const ps2_vk_vertex *v, int n);
 

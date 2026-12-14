@@ -479,19 +479,26 @@ double ps2_wall_seconds(void);
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__)
 #include <x86intrin.h>
 PS2_INLINE u64 ps2_tsc(void) { return (u64)__rdtsc(); }
+#elif defined(__aarch64__)
+PS2_INLINE u64 ps2_tsc(void) {
+    u64 v;
+    __asm__ __volatile__("mrs %0, cntvct_el0" : "=r"(v));
+    return v;
+}
 #else
 PS2_INLINE u64 ps2_tsc(void) { return 0; }
 #endif
 
 #define PS2_PHASE_BEGIN(p)                                                    \
+    int ps2_ph_en_##p = __atomic_load_n(&ps2_phase_on, __ATOMIC_RELAXED);     \
     u64 ps2_ph_t0_##p = 0, ps2_ph_c0_##p = 0;                                 \
-    if (ps2_phase_on) {                                                       \
+    if (ps2_ph_en_##p) {                                                      \
         ps2_ph_c0_##p = ps2_phase_child;                                      \
         ps2_phase_child = 0;                                                  \
         ps2_ph_t0_##p = ps2_tsc();                                            \
     }
 #define PS2_PHASE_END(p)                                                      \
-    do { if (ps2_phase_on) {                                                  \
+    do { if (ps2_ph_en_##p) {                                                 \
         u64 ps2_ph_d = ps2_tsc() - ps2_ph_t0_##p;                             \
         ps2_phase_cycles[p] += ps2_ph_d;                                      \
         ps2_phase_self[p] += ps2_ph_d - ps2_phase_child;                      \

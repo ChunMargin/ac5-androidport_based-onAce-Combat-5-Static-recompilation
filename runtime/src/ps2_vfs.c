@@ -11,6 +11,9 @@
 #include <sys/stat.h>
 #include <dirent.h>
 #include <pthread.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #define SECTOR        PS2_VFS_SECTOR
 #define FIRST_LSN     32u
@@ -41,8 +44,19 @@ static u32 nslots;
 static int vfs_is_tree, vfs_opened;
 static char vfs_path[1024];
 static FILE *image_fp;
+#ifndef _WIN32
+static int image_fd = -1;
+#define VFS_CACHE_BLK_SZ (64u << 10)
+#define VFS_CACHE_BLKS   32u
+static u8 *vfs_cache_buf;
+static u64 vfs_cache_tag[VFS_CACHE_BLKS];
+static u32 vfs_cache_len[VFS_CACHE_BLKS];
+#endif
 static u32 end_lsn;
 static pthread_mutex_t vfs_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t bounce_lock = PTHREAD_MUTEX_INITIALIZER;
+static u8 *guest_bounce;
+#define VFS_BOUNCE_BYTES (256u << 10)
 static u64 reads_sectors, reads_bytes, reads_from_mods;
 
 typedef enum { CL_PENDING, CL_DISC, CL_NEW, CL_PAC, CL_BAD } claim_kind;
@@ -195,6 +209,75 @@ static void guest_put(u32 addr, const u8 *src, u32 n) {
     }
 }
 
+static u8 *guest_ram_ptr(u32 addr, u64 len) {
+    u32 base;
+    if (!ps2_ram || len == 0 || len > PS2_RAM_SIZE) return NULL;
+    if (addr < PS2_RAM_SIZE) base = addr;
+    else if (addr >= 0x20000000u && addr < 0x20000000u + PS2_RAM_SIZE) base = addr - 0x20000000u;
+    else if (addr >= 0x30000000u && addr < 0x30000000u + PS2_RAM_SIZE) base = addr - 0x30000000u;
+    else return NULL;
+    if ((u64)base + len > PS2_RAM_SIZE) return NULL;
+    return ps2_ram + base;
+}
+
+static u8 *get_guest_bounce(void) {
+    if (!guest_bounce) guest_bounce = (u8 *)malloc(VFS_BOUNCE_BYTES);
+    return guest_bounce;
+}
+
+#ifndef _WIN32
+static int pread_exact(int fd, u64 off, u32 len, u8 *dst) {
+    u32 got = 0;
+    while (got < len) {
+        ssize_t r = pread(fd, dst + got, (size_t)(len - got), (off_t)(off + got));
+        if (r <= 0) return (int)got;
+        got += (u32)r;
+    }
+    return (int)got;
+}
+
+static int image_read_at(u64 off, u32 len, u8 *dst) {
+    if (image_fd < 0) return -1;
+    if (!len) return 0;
+    if (len > VFS_CACHE_BLK_SZ) {
+        return pread_exact(image_fd, off, len, dst) == (int)len ? 0 : -1;
+    }
+    if (!vfs_cache_buf) {
+        vfs_cache_buf = (u8 *)malloc((size_t)VFS_CACHE_BLKS * VFS_CACHE_BLK_SZ);
+        if (vfs_cache_buf) {
+            for (u32 i = 0; i < VFS_CACHE_BLKS; i++) {
+                vfs_cache_tag[i] = ~(u64)0;
+                vfs_cache_len[i] = 0;
+            }
+        }
+    }
+    if (!vfs_cache_buf) {
+        return pread_exact(image_fd, off, len, dst) == (int)len ? 0 : -1;
+    }
+    u32 pos = 0;
+    while (pos < len) {
+        u64 cur = off + pos;
+        u64 blk = cur / VFS_CACHE_BLK_SZ;
+        u32 slot = (u32)(blk & (VFS_CACHE_BLKS - 1u));
+        u32 in_blk = (u32)(cur & (VFS_CACHE_BLK_SZ - 1u));
+        if (vfs_cache_tag[slot] != blk) {
+            int r = pread_exact(image_fd, blk * VFS_CACHE_BLK_SZ, VFS_CACHE_BLK_SZ,
+                                vfs_cache_buf + (size_t)slot * VFS_CACHE_BLK_SZ);
+            vfs_cache_tag[slot] = r > 0 ? blk : ~(u64)0;
+            vfs_cache_len[slot] = r > 0 ? (u32)r : 0u;
+        }
+        if (in_blk >= vfs_cache_len[slot]) return -1;
+        u32 take = vfs_cache_len[slot] - in_blk;
+        if (take > len - pos) take = len - pos;
+        memcpy(dst + pos,
+               vfs_cache_buf + (size_t)slot * VFS_CACHE_BLK_SZ + in_blk,
+               take);
+        pos += take;
+    }
+    return 0;
+}
+#endif
+
 static u32 hash_name(const char *s) {
     u32 h = 2166136261u;
     for (; *s; s++) { h ^= (u8)upc(*s); h *= 16777619u; }
@@ -264,9 +347,14 @@ static void node_read(vfs_node *n, u64 pos, u32 len, u8 *dst) {
         memcpy(dst, n->mem + pos, data);
         return;
     case SRC_IMAGE:
+#ifndef _WIN32
+        if (image_read_at(n->image_off + pos, data, dst) == 0)
+            return;
+#else
         if (image_fp && seek64(image_fp, n->image_off + pos) == 0
             && fread(dst, 1, data, image_fp) == data)
             return;
+#endif
         break;
     case SRC_TREE:
     case SRC_HOST: {
@@ -330,20 +418,24 @@ int ps2_vfs_read_sectors(u32 lsn, u32 sectors, void *dst) {
 }
 
 int ps2_vfs_read_sectors_guest(u32 lsn, u32 sectors, u32 guest_addr) {
-    enum { CHUNK = 256 };
-    u8 *buf;
+    u64 total = (u64)sectors * SECTOR;
+    u8 *direct = guest_ram_ptr(guest_addr, total);
     u32 done = 0;
     if (!vfs_opened) return -1;
-    buf = (u8 *)malloc((size_t)(sectors < CHUNK ? (sectors ? sectors : 1u) : CHUNK)
-                       * SECTOR);
-    if (!buf) return -1;
-    while (done < sectors) {
-        u32 run = sectors - done < CHUNK ? sectors - done : CHUNK;
-        ps2_vfs_read_sectors(lsn + done, run, buf);
-        guest_put(guest_addr + done * SECTOR, buf, run * SECTOR);
-        done += run;
+    if (direct) return ps2_vfs_read_sectors(lsn, sectors, direct);
+    pthread_mutex_lock(&bounce_lock);
+    u8 *buf = get_guest_bounce();
+    if (!buf) { pthread_mutex_unlock(&bounce_lock); return -1; }
+    {
+        u32 chunk_sectors = VFS_BOUNCE_BYTES / SECTOR;
+        while (done < sectors) {
+            u32 run = sectors - done < chunk_sectors ? sectors - done : chunk_sectors;
+            ps2_vfs_read_sectors(lsn + done, run, buf);
+            guest_put(guest_addr + done * SECTOR, buf, run * SECTOR);
+            done += run;
+        }
     }
-    free(buf);
+    pthread_mutex_unlock(&bounce_lock);
     return (int)sectors;
 }
 
@@ -361,21 +453,25 @@ int ps2_vfs_read(const ps2_disc_file *f, u64 pos, u32 len, void *dst) {
 
 int ps2_vfs_read_guest(const ps2_disc_file *f, u64 pos, u32 len,
                        u32 guest_addr) {
-    enum { CHUNK = 1u << 20 };
-    u8 *buf;
+    u8 *direct;
     u32 done = 0;
     if (!f || !vfs_opened) return -1;
     if (pos >= f->size) return 0;
     if (pos + len > f->size) len = (u32)((u64)f->size - pos);
-    buf = (u8 *)malloc(len < CHUNK ? (len ? len : 1u) : CHUNK);
-    if (!buf) return -1;
-    while (done < len) {
-        u32 run = len - done < CHUNK ? len - done : CHUNK;
-        ps2_vfs_read(f, pos + done, run, buf);
-        guest_put(guest_addr + done, buf, run);
-        done += run;
+    direct = guest_ram_ptr(guest_addr, len);
+    if (direct) return ps2_vfs_read(f, pos, len, direct);
+    pthread_mutex_lock(&bounce_lock);
+    {
+        u8 *buf = get_guest_bounce();
+        if (!buf) { pthread_mutex_unlock(&bounce_lock); return -1; }
+        while (done < len) {
+            u32 run = len - done < VFS_BOUNCE_BYTES ? len - done : VFS_BOUNCE_BYTES;
+            ps2_vfs_read(f, pos + done, run, buf);
+            guest_put(guest_addr + done, buf, run);
+            done += run;
+        }
     }
-    free(buf);
+    pthread_mutex_unlock(&bounce_lock);
     return (int)len;
 }
 
@@ -391,8 +487,12 @@ u32 ps2_vfs_file_count(void) { return nnodes; }
 int ps2_vfs_ready(void) { return vfs_opened; }
 
 static int image_sector(u32 lsn, u8 *dst) {
+#ifndef _WIN32
+    return image_read_at((u64)lsn * SECTOR, SECTOR, dst);
+#else
     return (image_fp && seek64(image_fp, (u64)lsn * SECTOR) == 0
             && fread(dst, 1, SECTOR, image_fp) == SECTOR) ? 0 : -1;
+#endif
 }
 
 static void image_scan_dir(u32 lsn, u32 size, const char *prefix, int depth) {
@@ -1335,11 +1435,17 @@ int ps2_vfs_open(const char *path) {
         u8 pvd[SECTOR];
         u32 root_lsn, root_size;
         image_fp = fopen(path, "rb");
+#ifndef _WIN32
+        image_fd = image_fp ? fileno(image_fp) : -1;
+#endif
         if (!image_fp || image_sector(16, pvd) != 0
             || memcmp(pvd + 1, "CD001", 5) != 0) {
             ps2_log("vfs: '%s' is not an ISO9660 image", path);
             if (image_fp) fclose(image_fp);
             image_fp = NULL;
+#ifndef _WIN32
+            image_fd = -1;
+#endif
             return -1;
         }
         memcpy(&root_lsn, pvd + 156 + 2, 4);

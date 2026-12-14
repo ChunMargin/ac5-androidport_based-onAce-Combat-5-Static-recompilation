@@ -4,8 +4,12 @@ layout(location = 1) in vec3 v_stq;
 layout(location = 2) in float v_fog;
 layout(location = 3) flat in uint v_round_uv;
 
+#ifndef NO_DUAL_SRC_BLEND
 layout(location = 0, index = 0) out vec4 out_color;
 layout(location = 0, index = 1) out vec4 out_blend;
+#else
+layout(location = 0) out vec4 out_color;
+#endif
 
 layout(set = 0, binding = 0) uniform sampler2D tex;
 layout(set = 1, binding = 0) uniform sampler2D dsttex;
@@ -82,18 +86,22 @@ vec4 sample_region_repeat_up(vec2 tc) {
 }
 
 void main() {
+#ifndef NO_DUAL_SRC_BLEND
     out_blend = vec4(1.0);
+#endif
+    uint f = pc.flags.x;
+    bool fst = ((f >> 2) & 1u) != 0u;
+    bool point = ((f >> 19) & 1u) != 0u;
+    vec2 uv_q = (pc.flags.y != 0u && !fst)
+              ? (v_stq.xy / max(v_stq.z, 1e-9)) * pc.tex_size : v_stq.xy;
     vec2 tdx = vec2(0.0), tdy = vec2(0.0);
-    if (pc.scale > 1.0 && pc.flags.y != 0u) {
-        vec2 tcd = ((pc.flags.x >> 2) & 1u) != 0u
-                 ? v_stq.xy : (v_stq.xy / max(v_stq.z, 1e-9)) * pc.tex_size;
-        tdx = dFdx(tcd);
-        tdy = dFdy(tcd);
+    if (point && pc.scale > 1.0 && pc.flags.y != 0u) {
+        tdx = dFdx(uv_q);
+        tdy = dFdy(uv_q);
     }
     if (pc.flags.w == 1u) { out_color = vec4(1.0, 0.0, 1.0, 1.0); return; }
     if (pc.flags.w == 2u) { out_color = vec4(v_color.rgb, 1.0); return; }
     vec4 c = v_color;
-    uint f = pc.flags.x;
     if ((f & (1u << 24)) != 0u) {
         vec2 rg = texelFetch(tex, ivec2(gl_FragCoord.xy), 0).rg;
         uint green = uint(round(rg.y * 255.0));
@@ -102,32 +110,32 @@ void main() {
             ta = 0u;
         green = (green & 127u) | (ta << 7);
         out_color = vec4(rg.x, float(green) / 255.0, rg.x, float(green) / 128.0);
+#ifndef NO_DUAL_SRC_BLEND
         out_blend = vec4(1.0);
+#endif
         return;
     }
     uint tfx  = f & 3u;
-    bool fst  = ((f >> 2) & 1u) != 0u;
     bool ate  = ((f >> 3) & 1u) != 0u;
     uint atst = (f >> 4) & 7u;
     float aref = float((f >> 8) & 0xFFu) / 128.0;
     bool fge  = ((f >> 16) & 1u) != 0u;
     bool tcc  = ((f >> 17) & 1u) != 0u;
     bool afkeep = ((f >> 18) & 1u) != 0u;
-    bool point = ((f >> 19) & 1u) != 0u;
     bool point_rows = point && ((f >> 29) & 1u) != 0u;
     bool afonly = ((f >> 20) & 1u) != 0u;
     bool fba   = ((f >> 21) & 1u) != 0u;
     bool date  = ((f >> 22) & 1u) != 0u;
     bool datm  = ((f >> 23) & 1u) != 0u;
+#ifndef NO_DISCARD
     if (date) {
         float ad = texelFetch(dsttex, ivec2(gl_FragCoord.xy), 0).a;
         if ((ad >= 1.0) != datm) discard;
     }
+#endif
 
     if (pc.flags.y != 0u) {
-        vec2 tc;
-        if (fst) tc = v_stq.xy;
-        else     tc = (v_stq.xy / max(v_stq.z, 1e-9)) * pc.tex_size;
+        vec2 tc = uv_q;
         uint ruv = v_round_uv & (RUV_SPRITE - 1u);
         bool sprite = (v_round_uv & RUV_SPRITE) != 0u;
         bool rt_up = pc.tex_scale > 1.0;
@@ -201,6 +209,7 @@ void main() {
 
     if (fge) c.rgb = mix(pc.fogcol.rgb, c.rgb, clamp(v_fog, 0.0, 1.0));
 
+#ifndef NO_DISCARD
     if (ate) {
         bool pass;
         if      (atst == 0u) pass = false;
@@ -213,8 +222,14 @@ void main() {
         else                 pass = abs(c.a - aref) >= (0.5 / 128.0);
         if (afonly ? pass : (!pass && afkeep)) discard;
     }
+#endif
 
+#ifndef NO_DUAL_SRC_BLEND
     out_blend = vec4(0.0, 0.0, 0.0, clamp(c.a, 0.0, 1.0));
     if (fba) c.a = max(c.a, 1.0);
     out_color = clamp(c, vec4(0.0), vec4(2.0));
+#else
+    if (fba) c.a = max(c.a, 1.0);
+    out_color = vec4(clamp(c.rgb, 0.0, 2.0), clamp(c.a, 0.0, 1.0));
+#endif
 }

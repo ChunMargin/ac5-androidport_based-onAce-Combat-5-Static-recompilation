@@ -1191,7 +1191,12 @@ static void trx_geom_sync(void) {
     trx_npix = trx_pixels_per_qw(trx_dpsm);
 }
 
+#ifdef __ANDROID__
+#define UPREC_N 1024u
+#define UPREC_MAX_BYTES (24u << 20)
+#else
 #define UPREC_N 4096u
+#endif
 #define UPREC_HASH 1024u
 typedef struct {
     u32 dbp, dbw, dpsm, x, y, w, h;
@@ -1242,6 +1247,18 @@ static u32 uprec_id;
 static s32 uprec_head[UPREC_HASH];
 static int uprec_heads_ready;
 static u64 uprec_evicted;
+static size_t uprec_total_bytes;
+
+static void uprec_free_buf(uprec *r) {
+    if (r->bytes) {
+        free(r->bytes);
+        r->bytes = NULL;
+    }
+    if (r->cap && uprec_total_bytes >= r->cap) uprec_total_bytes -= r->cap;
+    else if (r->cap) uprec_total_bytes = 0;
+    r->cap = 0;
+    r->valid = 0;
+}
 
 static u32 uprec_bucket(u32 dbp) { return (dbp / 256u * 2654435761u) >> 22; }
 
@@ -1302,11 +1319,26 @@ static void uprec_begin(u32 dbp, u32 dbw, u32 dpsm, u32 x, u32 y, u32 w, u32 h) 
     {
         uprec *r = &uprecs[slot];
         u32 need = (u32)(((u64)w * h * bits + 7u) / 8u);
+        if (r->cap > need * 2u && r->cap > 65536u) uprec_free_buf(r);
+#ifdef __ANDROID__
+        if (need > UPREC_MAX_BYTES) return;
         if (need > r->cap) {
+            size_t add = need - r->cap;
+            for (s32 lru = uprec_lru_head;
+                 lru >= 0 && uprec_total_bytes + add > UPREC_MAX_BYTES;
+                 lru = uprecs[lru].lru_next) {
+                if ((u32)lru == slot || lru == uprec_cur) continue;
+                if (uprecs[lru].bytes) uprec_free_buf(&uprecs[lru]);
+            }
+        }
+#endif
+        if (need > r->cap) {
+            u32 old_cap = r->cap;
             u8 *nb = (u8 *)realloc(r->bytes, need);
             if (!nb) return;
             r->bytes = nb;
             r->cap = need;
+            uprec_total_bytes += (size_t)(need - old_cap);
         }
         r->dbp = dbp; r->dbw = dbw; r->dpsm = dpsm;
         r->x = x; r->y = y; r->w = w; r->h = h;
@@ -1354,7 +1386,10 @@ static u32 uprec_hash(uprec *r) {
 }
 
 static void uprec_block_lost(u32 slot, u32 id) {
-    if (slot < UPREC_N && uprecs[slot].id == id) uprecs[slot].lost = 1;
+    if (slot < UPREC_N && uprecs[slot].id == id) {
+        uprecs[slot].lost = 1;
+        if ((int)slot != uprec_cur) uprec_free_buf(&uprecs[slot]);
+    }
 }
 
 static int uprec_current(uprec *r) {

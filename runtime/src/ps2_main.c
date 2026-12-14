@@ -19,6 +19,12 @@
 #ifdef _WIN32
 #include <windows.h>
 #endif
+#ifdef __ANDROID__
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#include "ps2_android.h"
+#include "ps2_touch.h"
+#endif
 
 extern const u32 ps2_image_base;
 extern const u32 ps2_image_size;
@@ -28,6 +34,7 @@ void ps2_gs_init(void);
 void ps2_vu1_init(void);
 void ps2_sif_init(void);
 void ps2_kernel_init(void);
+void ps2_kernel_attach_main_thread(void);
 void ps2_kernel_vblank(ps2_ctx *ctx);
 u64  ps2_kernel_vblank_count(void);
 void ps2_kernel_report(void);
@@ -67,11 +74,50 @@ static int load_image(const char *dir) {
     FILE *fp;
     long n;
     u8 *dst;
+    if (ps2_image_size == 0) {
+        ps2_log("image: stub mode (no recompiled PS2 image)");
+        return 0;
+    }
     snprintf(path, sizeof(path), "%s%s%s", dir ? dir : "",
              (dir && *dir) ? "/" : "", image_path);
     fp = fopen(path, "rb");
     if (!fp) {
+#ifdef __ANDROID__
+        SDL_IOStream *io = SDL_IOFromFile("ps2_image.bin", "rb");
+        if (io) {
+            Sint64 isz = SDL_GetIOSize(io);
+            if (isz > 0) {
+                size_t sz = (size_t)isz;
+                u32 off = ps2_image_base & (PS2_RAM_SIZE - 1u);
+                if ((u32)sz != ps2_image_size)
+                    ps2_log("warning: asset image is %zu bytes, generator recorded %u",
+                            sz, ps2_image_size);
+                dst = ps2_ram + off;
+                if ((u64)off + sz <= PS2_RAM_SIZE && SDL_ReadIO(io, dst, sz) == sz) {
+                    SDL_CloseIO(io);
+                    ps2_log("image: %zu bytes loaded from APK assets at %08X", sz, ps2_image_base);
+                    return 0;
+                }
+            }
+            SDL_CloseIO(io);
+        }
+        {
+            size_t sz = 0;
+            void *abuf = SDL_LoadFile("ps2_image.bin", &sz);
+            if (abuf) {
+                if ((u32)sz != ps2_image_size)
+                    ps2_log("warning: asset image is %zu bytes, generator recorded %u",
+                            sz, ps2_image_size);
+                dst = ps2_ram + (ps2_image_base & (PS2_RAM_SIZE - 1u));
+                memcpy(dst, abuf, sz);
+                SDL_free(abuf);
+                ps2_log("image: %zu bytes loaded from APK assets at %08X", sz, ps2_image_base);
+                return 0;
+            }
+        }
+#endif
         fprintf(stderr, "cannot open memory image '%s'\n", path);
+        ps2_log("cannot open memory image '%s'", path);
         return -1;
     }
     fseek(fp, 0, SEEK_END);
@@ -425,10 +471,86 @@ static LONG WINAPI ps2_crash_filter(EXCEPTION_POINTERS *ep) {
 }
 #endif
 
+#ifdef __ANDROID__
+typedef struct {
+    unsigned max_frames;
+    double budget;
+} android_guest_args;
+
+static void *android_guest_main(void *arg) {
+    android_guest_args *ga = (android_guest_args *)arg;
+    unsigned frames = 0;
+    clock_t t0 = clock();
+
+    ps2_kernel_attach_main_thread();
+
+    ps2_cpu.r[29].ud[0] = 0x01FFFF00u;
+    ps2_cpu.r[28].ud[0] = 0;
+    ps2_cpu.r[4].ud[0] = 0;
+    ps2_cpu.r[5].ud[0] = 0;
+    ps2_cpu.r[31].ud[0] = 0;
+    ps2_cpu.cop0[12] = 0x70000000u;
+
+    if (watchdog_seconds > 0) {
+        pthread_t wd;
+        pthread_create(&wd, NULL, watchdog_main, NULL);
+        pthread_detach(wd);
+    }
+
+    ps2_log("entering recompiled guest at %08X", ps2_entry_point);
+    ps2_dispatch(&ps2_cpu, ps2_entry_point);
+    watchdog_armed = 0;
+    ps2_log("guest entry returned after %.2fs",
+            (double)(clock() - t0) / CLOCKS_PER_SEC);
+
+    while (!ps2_exit_pending()
+           && (ga->max_frames == 0 || frames < ga->max_frames)
+           && (double)(clock() - t0) / CLOCKS_PER_SEC < ga->budget) {
+        ps2_kernel_vblank(&ps2_cpu);
+        frames++;
+        if (ga->max_frames == 0 && frames > 100000) break;
+    }
+    ps2_video_request_stop();
+    return NULL;
+}
+
+static void *android_disc_wait_main(void *arg) {
+    android_guest_args *ga = (android_guest_args *)arg;
+    char disc_buf[1024];
+    while (!ps2_exit_pending() && !ps2_vk_closed()) {
+        if (ps2_android_take_rescan()) {
+            if (ps2_android_find_disc(disc_buf, sizeof disc_buf)
+                && ps2_vfs_open(disc_buf) == 0) {
+                pthread_t ee_th;
+                ps2_android_save_disc_path(disc_buf);
+                ps2_mod_start();
+                ps2_android_set_setup_state(0, NULL);
+                if (ps2_android_pthread_create(&ee_th, android_guest_main, ga) == 0)
+                    pthread_detach(ee_th);
+                return NULL;
+            }
+            ps2_android_set_setup_state(
+                1, "No Ace Combat 5 (SLUS-20851) ISO or extracted disc found yet. Copy ac5.iso and tap Re-scan Storage.");
+        }
+        usleep(100000);
+    }
+    return NULL;
+}
+#endif
+
 int main(int argc, char **argv) {
     ps2_settings_defaults(&ps2_cfg);
     const char *dir = ".";
     const char *disc = NULL;
+#ifdef __ANDROID__
+    char android_disc_buf[1024] = "";
+    watchdog_seconds = 0;
+    ps2_android_init_paths();
+    ps2_touch_init();
+    dir = ps2_android_external_dir();
+    if (ps2_android_find_disc(android_disc_buf, sizeof android_disc_buf))
+        disc = android_disc_buf;
+#endif
     int want_video = 1, want_profile = 0, want_selftest = 0, want_vif_test = 0, want_vu_test = 0;
     int want_gs_test = 0, want_spu2_test = 0, want_hle_test = 0;
     int want_autoplay = 0, want_deint = 1;
@@ -579,7 +701,9 @@ int main(int argc, char **argv) {
     ps2_host_prof_attach("ee");
     ps2_wall_seconds();
     ps2_mem_init();
+#ifndef __ANDROID__
     ps2_statecap_init(ps2_ram, PS2_RAM_SIZE);
+#endif
     ps2_gs_init();
     ps2_vu1_init();
     if (want_gs_test) return ps2_gs_selftest();
@@ -628,6 +752,52 @@ int main(int argc, char **argv) {
     }
     if (load_image(dir) != 0) return 1;
     ps2_mod_init();
+#ifdef __ANDROID__
+    {
+        static android_guest_args ga;
+        int disc_ok = (disc && ps2_vfs_open(disc) == 0);
+        if (disc_ok) {
+            ps2_android_save_disc_path(disc);
+            ps2_mod_start();
+        }
+        rn_init();
+        rn_dump_init();
+        rn_vp_init();
+        rn_intent_init();
+        rn_fixes_init();
+        ps2_settings_load();
+        ps2_video_hidden(want_hidden);
+        if (ps2_video_init_inline("Ace Combat 5 - The Unsung War", 640, 448) != 0) {
+            ps2_log("android: ps2_video_init_inline failed");
+            return 1;
+        }
+        video_active = 1;
+        ps2_audio_start();
+
+        ga.max_frames = max_frames;
+        ga.budget = budget;
+        if (ps2_func_count == 0) {
+            ps2_android_set_setup_state(
+                1, "Stub Build Active -- Vulkan 1.3, ImGui & Touch Overlay Ready! Generate 'generated/' from SLUS_208.51 and rebuild for full game.");
+        } else if (!disc_ok) {
+            pthread_t wait_th;
+            ps2_android_set_setup_state(
+                1, "Ace Combat 5 (SLUS-20851) ISO not found. Copy ac5.iso to the folder below and tap Re-scan Storage.");
+            if (ps2_android_pthread_create(&wait_th, android_disc_wait_main, &ga) == 0)
+                pthread_detach(wait_th);
+        } else {
+            pthread_t ee_th;
+            ps2_android_set_setup_state(0, NULL);
+            if (ps2_android_pthread_create(&ee_th, android_guest_main, &ga) == 0)
+                pthread_detach(ee_th);
+        }
+        ps2_video_run_inline();
+        ps2_request_exit();
+        ps2_gfxq_shutdown();
+        ps2_audio_stop();
+        return 0;
+    }
+#endif
     if (disc && ps2_vfs_open(disc) != 0)
         ps2_log("warning: no disc at '%s'; CDVD requests will fail", disc);
     ps2_mod_start();

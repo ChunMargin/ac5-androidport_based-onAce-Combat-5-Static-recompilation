@@ -13,7 +13,9 @@ layout(location = 3) flat out uint v_round_uv;
 out gl_PerVertex {
     vec4 gl_Position;
     float gl_PointSize;
+#ifndef NO_CLIP_DISTANCE
     float gl_ClipDistance[1];
+#endif
 };
 
 layout(push_constant) uniform PC {
@@ -47,7 +49,7 @@ struct Block {
 layout(std430, set = 2, binding = 0) readonly buffer Blocks { Block b[]; };
 
 void main() {
-    Block k = b[pc.mesh_block];
+#define k b[pc.mesh_block]
     vec3 p = in_pos.xyz;
     vec4 s = k.m[0] * p.x + k.m[1] * p.y + k.m[2] * p.z + k.m[3];
     float w = s.w;
@@ -59,7 +61,9 @@ void main() {
     gl_Position = vec4(X, Y, Z, w);
 
     vec4 cc = k.c[0] * p.x + k.c[1] * p.y + k.c[2] * p.z + k.c[3];
+#ifndef NO_CLIP_DISTANCE
     gl_ClipDistance[0] = k.clip != 0u ? cc.z + cc.w : 1.0;
+#endif
 
     float fog = clamp(k.fog0 + w * k.fog1, 0.0, 255.0);
     v_fog = fog / 255.0;
@@ -69,7 +73,9 @@ void main() {
     if (k.prog == 5u) {
         gl_Position = vec4(in_pos.x * pc.inv_size.x - 1.0,
                            in_pos.y * pc.inv_size.y - 1.0, in_pos.z, 1.0);
+#ifndef NO_CLIP_DISTANCE
         gl_ClipDistance[0] = 1.0;
+#endif
         v_stq = in_uv.xyz;
         v_color = vec4(in_col) / 128.0;
         v_fog = in_uv.w;
@@ -86,7 +92,9 @@ void main() {
             ? vec4((corner.x + 0.5 - k.xoff) * pc.inv_size.x - 1.0,
                    (corner.y + 0.5 - k.yoff) * pc.inv_size.y - 1.0, zg / k.zmax, 1.0)
             : vec4(2.0, 2.0, 2.0, 1.0);
+#ifndef NO_CLIP_DISTANCE
         gl_ClipDistance[0] = 1.0;
+#endif
         v_stq = vec3(in_uv.xy, 1.0);
         v_color = vec4(in_col & 255) / 128.0;
         v_fog = 1.0;
@@ -155,4 +163,5 @@ void main() {
         float spec = min(max(nb.y, 0.0) * 1280.0, 128.0);
         v_color = vec4(vec3(spec), k.spec_alpha) / 128.0;
     }
+#undef k
 }

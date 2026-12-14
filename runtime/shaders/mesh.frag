@@ -4,8 +4,12 @@ layout(location = 1) in vec3 v_stq;
 layout(location = 2) in float v_fog;
 layout(location = 3) flat in uint v_round_uv;
 
+#ifndef NO_DUAL_SRC_BLEND
 layout(location = 0, index = 0) out vec4 out_color;
 layout(location = 0, index = 1) out vec4 out_blend;
+#else
+layout(location = 0) out vec4 out_color;
+#endif
 
 layout(set = 0, binding = 0) uniform sampler2D tex;
 
@@ -90,6 +94,7 @@ void main() {
 
     if (fge) c.rgb = mix(pc.fogcol.rgb, c.rgb, clamp(v_fog, 0.0, 1.0));
 
+#ifndef NO_DISCARD
     if (ate) {
         bool pass;
         if      (atst == 0u) pass = false;
@@ -102,8 +107,14 @@ void main() {
         else                 pass = abs(c.a - aref) >= (0.5 / 128.0);
         if (afonly ? pass : (!pass && afkeep)) discard;
     }
+#endif
 
+#ifndef NO_DUAL_SRC_BLEND
     out_blend = vec4(0.0, 0.0, 0.0, clamp(c.a, 0.0, 1.0));
     if (fba) c.a = max(c.a, 1.0);
     out_color = clamp(c, vec4(0.0), vec4(2.0));
+#else
+    if (fba) c.a = max(c.a, 1.0);
+    out_color = vec4(clamp(c.rgb, 0.0, 2.0), clamp(c.a, 0.0, 1.0));
+#endif
 }

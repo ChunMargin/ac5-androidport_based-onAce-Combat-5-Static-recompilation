@@ -187,6 +187,15 @@ void ps2_settings_defaults(ps2_settings *s) {
     s->deadzone = 0.0f;
     s->axis_scale = 1.33f;
     s->button_deadzone = 0.0f;
+#ifdef __ANDROID__
+    s->window_mode = PS2_WIN_BORDERLESS;
+    s->present_mode = PS2_PRESENT_FIFO;
+    s->widescreen = 1;
+    s->aspect = PS2_ASPECT_AUTO;
+    s->internal_res = 2;
+    s->show_fps = 1;
+    s->ui_scale = 1.25f;
+#endif
 }
 
 static float clampf(float v, float lo, float hi) {
@@ -322,16 +331,12 @@ static void log_summary(const char *source) {
             ps2_cfg.widescreen, present_n[ps2_cfg.present_mode], ps2_cfg.fps_limit);
 }
 
-void ps2_settings_load(void) {
+static int load_ini_file(const char *path) {
     char line[512], section[64] = "";
     FILE *f;
-    ps2_settings_defaults(&ps2_cfg);
-    if (cfg_file_disabled) return;
-    f = fopen(ps2_settings_path(), "r");
-    if (!f) {
-        log_summary("no settings file, defaults");
-        return;
-    }
+    if (!path || !*path) return 0;
+    f = fopen(path, "r");
+    if (!f) return 0;
     while (fgets(line, sizeof line, f)) {
         char *p, *eq, *key, *val, *c;
         c = strpbrk(line, ";#");
@@ -379,6 +384,23 @@ void ps2_settings_load(void) {
     fclose(f);
     sanitize(&ps2_cfg);
     ps2_cfg.preset = ps2_settings_preset_matches(&ps2_cfg);
+    return 1;
+}
+
+int ps2_settings_load_file(const char *path) {
+    if (!load_ini_file(path)) return 0;
+    ps2_log("settings: loaded %s", path);
+    log_summary("hot-patch");
+    return 1;
+}
+
+void ps2_settings_load(void) {
+    ps2_settings_defaults(&ps2_cfg);
+    if (cfg_file_disabled) return;
+    if (!load_ini_file(ps2_settings_path())) {
+        log_summary("no settings file, defaults");
+        return;
+    }
     ps2_log("settings: loaded %s", ps2_settings_path());
     log_summary("in use");
 }

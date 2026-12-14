@@ -620,6 +620,9 @@ void ps2_cap_maybe_start(void) {
         level = g_reqlevel;
         g_req_pending = 0;
     } else {
+#ifdef __ANDROID__
+        return;
+#else
         FILE *mk = fopen("capture.on", "rb");
         char buf[64];
         int marked = 0;
@@ -639,6 +642,7 @@ void ps2_cap_maybe_start(void) {
         if (!marked && frames == 1) frames = 2;
         ps2_mkdir_p("out");
         snprintf(g_path, sizeof g_path, "%s", g_cfg_path);
+#endif
     }
 
     {   const char *slash = strrchr(g_path, '/');
