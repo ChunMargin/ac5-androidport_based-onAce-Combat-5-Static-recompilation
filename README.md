@@ -1,12 +1,14 @@
-# Ace Combat 5: Static Recompilation — Unofficial Android Port (`arm64-v8a`)
+# Ace Combat 5 — Unofficial Android Port (`arm64-v8a`)
 
-Unofficial **Android (`arm64-v8a`)** port and mobile optimization fork of *Ace Combat 5: The Unsung War* (`SLUS-20851` NTSC-U), powered by **Vulkan 1.3 + SDL3 + Dear ImGui + Touch Overlay** alongside full Windows/Desktop parity.
+Unofficial **Android-only (`arm64-v8a`)** port and mobile optimization fork of *Ace Combat 5: The Unsung War* (`SLUS-20851` NTSC-U), powered by **Vulkan 1.3 + SDL3 + Dear ImGui + Touch Overlay**.
 
-> **Upstream Base Repository:** Built directly on **[sal063/Ace-Combat-5-Static-recompilation](https://github.com/sal063/Ace-Combat-5-Static-recompilation)** (Apache License 2.0). All credit for the original MIPS-to-C static recompiler (`tools/ps2recomp`), VU1 microprogram recompiler (`tools/vurecomp`), native renderer (`runtime/src/rn/`), HLE PS2 kernel/IOP/GS/SPU2 runtime, and Windows build goes to **sal063** and upstream contributors.
+> **Android-Only Scope:** This repository is strictly focused on **Android (`arm64-v8a`)**. There is **no Desktop support** (Windows, Linux, macOS, or AppImage) and no plan to implement or maintain Desktop features. If you are looking for Windows or Desktop builds, please use the upstream project directly: **[sal063/Ace-Combat-5-Static-recompilation](https://github.com/sal063/Ace-Combat-5-Static-recompilation)**.
 
-> **Legal Notice:** There is no copyrighted game code or asset data in this repository (`SLUS_208.51`, `ac5.iso`, and `generated/` are never included or committed). You must supply your own personal NTSC-U (`SLUS-20851`) disc image, and the recompiler builds the C sources locally on your machine.
+> **Upstream Base Repository:** Built directly on **[sal063/Ace-Combat-5-Static-recompilation](https://github.com/sal063/Ace-Combat-5-Static-recompilation)** (Apache License 2.0). All credit for the original MIPS-to-C static recompiler (`tools/ps2recomp`), VU1 microprogram recompiler (`tools/vurecomp`), native renderer (`runtime/src/rn/`), and HLE PS2 kernel/IOP/GS/SPU2 runtime goes to **sal063** and upstream contributors.
 
-The default Android build (`-DPS2_CLEANROOM=ON`) ships a lightweight `~6 MB` APK with zero bundled game binaries or copyrighted disc assets: at first launch, users import their own NTSC-U (`SLUS-20851`) ISO through the in-app **Import ISO** (Android SAF) flow or ADB, and the runtime extracts/validates the PS2 executable on-device and executes it via a native **ARM64 block-chained JIT** (`ps2_arm64_jit.c`) with persistent relocatable disk caching (`ac5_arm64_cache.bin`), while Desktop builds (`ac5`, `gsreplay`) continue using ahead-of-time C sources in `generated/` emitted by `tools/ps2recomp`. In both modes, the runtime handles GS (Vulkan), VU vector units / native VU1 (`rn_vp`), SPU2 + NuStream audio, MPEG2 IPU video, IOP modules, memory cards, and controllers. Aircraft, cockpit, terrain, ground objects, sky, and HUD elements render natively through Vulkan, with remaining screens emulated seamlessly through the GS path.
+> **Legal Notice:** There is no copyrighted game code or asset data in this repository (`SLUS_208.51`, `ac5.iso`, `ps2_image.bin`, and `generated/` are never included or committed). You must supply your own personal NTSC-U (`SLUS-20851`) disc image, which is imported directly on your Android device.
+
+The default Android build (`-DPS2_CLEANROOM=ON`) ships a lightweight `~6 MB` APK with zero bundled game binaries or copyrighted disc assets: at first launch, users import their own NTSC-U (`SLUS-20851`) ISO through the in-app **Import ISO** (Android SAF) flow or ADB, and the Android runtime extracts/validates the PS2 executable on-device and runs it via a native **ARM64 block-chained JIT** (`ps2_arm64_jit.c`) with persistent relocatable disk caching (`ac5_arm64_cache.bin`). The runtime handles GS (Vulkan 1.3), VU vector units / native VU1 (`rn_vp`), SPU2 + NuStream audio, MPEG2 IPU video, IOP modules, memory cards, and touch/gamepad controllers. Aircraft, cockpit, terrain, ground objects, sky, and HUD elements render natively through Vulkan, with remaining screens handled through the GS path.
 
 ---
 
@@ -17,7 +19,7 @@ The default Android build (`-DPS2_CLEANROOM=ON`) ships a lightweight `~6 MB` APK
 | [ANDROID_PORT.md](ANDROID_PORT.md) | Full Android build, ADB installation, controls, mobile Vulkan compatibility, and troubleshooting guide. |
 | [ANDROID_PERF_PLAN.md](ANDROID_PERF_PLAN.md) | 6-phase mid-range mobile optimization roadmap and hardware A/B benchmark log (Mali-G615 & Adreno 732). |
 | [ANDROID_PORT_PROGRESS.md](ANDROID_PORT_PROGRESS.md) | Engineering changelog, device verification telemetry, root-cause fixes, and checklist. |
-| [AGENTS.md](AGENTS.md) | Repository architecture rules, compiler/parity invariants, and static-recomp safety guardrails. |
+| [AGENTS.md](AGENTS.md) | Repository Android-only scope rules, compiler invariants, and safety guardrails. |
 | [.agents/skills/ac5-android-adb-workflow/SKILL.md](.agents/skills/ac5-android-adb-workflow/SKILL.md) | Autonomous Android build, wireless ADB, synthetic input, and benchmark workflow guide. |
 
 ---
@@ -34,6 +36,7 @@ The default Android build (`-DPS2_CLEANROOM=ON`) ships a lightweight `~6 MB` APK
   - Thread-safe LRU texture slot & `VkImage` recycling (`VK_MAX_TEXTURES = 8,192` + Android exact-size soft-cap reuse) preventing late-stage texture exhaustion.
   - `-DNO_DISCARD` (`*_opaque.frag.spv`) fragment variants restoring hardware Early-Z / LRZ / FPK, `R16G16B16A16_SFLOAT` color-clip targets, transient `ov_comp` depth, `pread()` 2 MB VFS read-ahead cache, and `128 KB` chunked NuStream audio streaming.
   - Verified live in Stage 1 (Mission 1) at **100.0% real-time guest EE clock (`59.9 fields/s`, `0` dropped fields)** with `arm64-jit` + persistent cache active on both **Xiaomi Pad 7 (Adreno 732)** (`~52–53 fps` host display at `2x` internal res, slightly GPU-bound) and **Xiaomi 14T (Mali-G615 MC6)** (`~29–34 fps` GPU-bound at `2x` due to framebuffer self-reads and high draw count), alongside **12/12 PASS** multi-aspect UI audits. **(Very early development — GPU/display-rate optimizations ongoing.)**
+- **Android Launcher & CI Release Support:** Includes Android-only RecompLauncher verified save-sync ([RecompSaveDoor.java](android/app/src/main/java/com/recomplauncher/savedoor/RecompSaveDoor.java) serving `{external}/saves`), Android TV `LEANBACK_LAUNCHER` banner ([tv_banner.xml](android/app/src/main/res/drawable/tv_banner.xml)), configurable release signing/versioning in [build.gradle.kts](android/app/build.gradle.kts), and automated APK release builds via [.github/workflows/android-release.yml](.github/workflows/android-release.yml).
 
 ---
 
@@ -64,199 +67,39 @@ adb push "C:\path\to\ac5.iso" /sdcard/Android/data/com.ac5recomp.android/files/a
 
 ---
 
-## Windows / Desktop Build & Play (Upstream Guide)
+## Mods (Android)
 
-Every change in this fork maintains Desktop (`ac5` and `gsreplay`) target parity.
-
-### What you need
-
-- **The game.** The US release, serial SLUS-20851, as an ISO or as the extracted disc files. Other regions won't work because the config files are tied to addresses in the US executable.
-- **64-bit Windows** and a GPU with a Vulkan driver.
-- **[MSYS2](https://www.msys2.org)**, for GCC and SDL3. In the MSYS2 UCRT64 shell run:
-
-  ```powershell
-  pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-sdl3 mingw-w64-ucrt-x86_64-pkgconf
-  ```
-
-  It has to be GCC 15 or newer. The generated code relies on guaranteed tail calls (`[[gnu::musttail]]`), and with an older compiler you get a CMake warning and an exe that can run out of stack.
-- **CMake** 3.20 or newer, and **Ninja** (`pip install ninja` is the easiest way to get it).
-- **The [Vulkan SDK](https://vulkan.lunarg.com)**. The build uses its `glslc` to compile the shaders.
-- **Python 3.** Only the standard library is used, there's nothing to pip install.
-
-### Step 1: get the executable off the disc
-
-The recompiler only needs one file from the disc, `SLUS_208.51`, which is the game's main executable. It's in the root of the ISO. Mount the ISO in Explorer (double-click it) or open it with 7-Zip, and copy that file somewhere.
-
-Make sure it's the right one before going any further:
-
-```powershell
-Get-FileHash .\SLUS_208.51 -Algorithm SHA256
-```
-
-You should get:
-
-```
-C3594227605307806592416DBD723BF5771952E279EE281A40DA305426667385
-```
-
-The file should also be exactly 3,634,092 bytes. If the hash doesn't match, stop here. You've got a different region or a modified executable, and the recompile won't line up with the config files.
-
-Keep the ISO around. The executable is just the code; the game still loads its models, textures, sound, and movies off the disc while you play.
-
-### Step 2: set up a terminal
-
-Everything from here on is PowerShell, run from the root of this repo. Put MSYS2's UCRT64 `bin` folder at the front of your PATH first, so CMake can find `gcc` and `pkg-config`:
-
-```powershell
-$env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
-```
-
-That only applies to the window you're in. Change the path if MSYS2 isn't installed in `C:\msys64`. If you only just installed the Vulkan SDK, open a new terminal so it picks up the `VULKAN_SDK` variable.
-
-### Step 3: recompile
-
-```powershell
-$env:PYTHONPATH = "tools"
-python -m ps2recomp "C:\path\to\SLUS_208.51" -o generated `
-    --ida-db config/ida_db.json `
-    --ida-seeds config/ida_seeds.json `
-    --symbols config/sdk_symbols.json `
-    --symbols config/manual_symbols.json `
-    --overrides config/overrides.json `
-    --hooks config/hooks.json
-```
-
-*(On Windows you can also run `.\scripts\recomp_ac5.ps1 -ElfPath "C:\path\to\SLUS_208.51"`.)*
-
-This takes about 15 seconds, and the last line should be:
-
-```
-emitted 10742 functions into 43 files in 15.0s
-```
-
-That gives you a `generated/` folder of about 50 MB:
-
-- `ps2_code_0000.c` through `ps2_code_0042.c`: the recompiled functions
-- `ps2_func_table.c` and `ps2_funcs.h`: the address-to-function table the runtime dispatches through
-- `ps2_symbols.c`: names for the functions that have one
-- `ps2_image.bin`: the executable's memory image, which the runtime loads at startup (`ps2_image.c` just records where it goes and how big it is)
-
-Use all of those flags (the overrides and hooks are required for SIF RPC, CDVD, pads, and native handlers in `runtime/src/ps2_hle_*.c`). Add `--comments` if you want the original MIPS instructions written next to each line.
-
-### Step 4: build
-
-```powershell
-cmake -S . -B build/gcc -G Ninja -DCMAKE_BUILD_TYPE=Release `
-    -DCMAKE_C_COMPILER=C:/msys64/ucrt64/bin/gcc.exe `
-    -DCMAKE_CXX_COMPILER=C:/msys64/ucrt64/bin/c++.exe
-cmake --build build/gcc
-```
-
-The shaders get compiled into a `shaders` folder right next to `ac5.exe`, and that's where the game looks for them. Build time is typically 3 to 5 minutes on a multi-core CPU because each generated file is one large C function.
-
-When it's done you'll have:
-
-- `build/gcc/ac5.exe`: the game
-- `build/gcc/shaders/`: the compiled shaders
-- `build/gcc/gsreplay.exe`: a dev tool that replays graphics captures, not needed to play
-
-### Step 5: play
-
-Still in the repo root:
-
-```powershell
-.\build\gcc\ac5.exe --data generated --disc "C:\path\to\Ace Combat 5 - The Unsung War (USA) (En,Ja).iso" --watchdog 0
-```
-
-- `--data` is the folder that has `ps2_image.bin` in it, so `generated`.
-- `--disc` takes the ISO or a folder with the extracted disc.
-- `--watchdog 0` switches the watchdog off so the runtime doesn't exit during long pauses.
-
-If you start `ac5.exe` outside that terminal, copy `SDL3.dll` and `libwinpthread-1.dll` from `C:\msys64\ucrt64\bin` into `build\gcc` next to `ac5.exe`.
-
-Where your files are stored:
-
-- Saves go to `saves/` inside your launch directory (set `PS2_SAVE_DIR` to override). These use this runtime's own format, not PCSX2 memory cards.
-- Settings are saved to `ac5_settings.ini`.
-- Compiled graphics pipelines are cached in `ac5_pipelines.cache` and `ac5_pipelines.keys`.
-
-### Controls (Desktop)
-
-Controllers go through SDL, so anything SDL recognizes as a gamepad works automatically.
-
-Keyboard defaults (rebindable via **F4** Settings Menu):
-
-| PS2 | Keyboard |
-| --- | --- |
-| D-pad | Arrow keys |
-| Cross, Circle, Square, Triangle | X, S, Z, A |
-| L1, R1 | Q, E |
-| L2, R2 | 1, 3 |
-| Left stick | Numpad 8, 4, 2, 6 (`W` also works for up) |
-| Start, Select | Enter, Right Shift |
-
-- **F4**: Toggle settings menu
-- **F11** / **Alt+Enter**: Toggle fullscreen
-- **Esc**: Quit (or close settings menu)
-- **F6–F10**: Debugging hotkeys (captures / draw trace / state dump)
-
----
-
-## Mods
-
-Mods go in a `mods/` folder in your launch directory, one folder per mod. See `mods/README.md` for full details and `runtime/include/ac5mod.h` for the documented Lua API.
-
-A mod can:
+Mods can be placed in `/sdcard/Android/data/com.ac5recomp.android/files/mods/`, one folder per mod (see `mods/README.md` and `runtime/include/ac5mod.h` for format details):
 
 - Replace files, including files inside `DATA.PAC`, under `files/`
 - Adjust named tuning parameters with `params.txt`
 - Apply data-only `.pnach` patches
 - Run Lua scripts that hook game functions, read/write RDRAM, and rewrite pad input
-- Run native C/C++ plugins when `mod.toml` sets `native = true`
-
-Set `PS2_NO_MODS=1` to disable mods for troubleshooting, or `PS2_MOD_DIR` to load mods from a custom path. Use `python -m modkit export_names` / `extract` (`PYTHONPATH=tools`) and `python tools/make_test_mods.py` for disc-derived mod tooling.
-
----
-
-## Optional: Recompile VU1 Microprograms
-
-Native rendering (`runtime/src/rn/`) replaces the common 3D VU1 programs directly; the remaining programs are interpreted or can be recompiled with `tools/vurecomp`:
-
-1. Record with `$env:PS2_VU_CENSUS = "1"` during gameplay -> writes `out\vu_programs\`.
-2. Generate C include:
-   ```powershell
-   Remove-Item Env:PS2_VU_CENSUS
-   $env:PYTHONPATH = "tools"
-   python -m vurecomp --programs out/vu_programs -o generated/ps2_vu1_progs.inc
-   ```
-3. Touch `runtime\src\ps2_vu.c` (`(Get-Item runtime\src\ps2_vu.c).LastWriteTime = Get-Date`) and rebuild.
 
 ---
 
 ## Repository Layout
 
-- `android/`: Android Gradle / Kotlin-free `SDLActivity` Java wrapper (`AC5Activity.java`), manifest, and resources
-- `runtime/`: Console runtime (GS/Vulkan, VU, IPU, SPU2/NuStream, kernel/HLE, UI, touch overlay, ADB agent bridge)
+- `.github/workflows/android-release.yml`: GitHub Actions workflow to build & sign release Android APKs
+- `android/`: Android Gradle / Kotlin-free `SDLActivity` wrapper ([AC5Activity.java](android/app/src/main/java/com/ac5recomp/android/AC5Activity.java)), Android-only [RecompSaveDoor.java](android/app/src/main/java/com/recomplauncher/savedoor/RecompSaveDoor.java), manifest (incl. Android TV banner), and resources
+- `runtime/`: Core runtime (GS/Vulkan 1.3, ARM64 JIT + R5900 oracle, on-device ISO/ELF loader, VU, IPU, SPU2/NuStream, kernel/HLE, Mobile UI, touch overlay, ADB agent bridge)
 - `runtime/src/rn/`: Native 3D/HUD/sky/sun renderer
-- `runtime/shaders/`: GLSL shaders compiled into SPIR-V at build time
-- `tools/ps2recomp/` & `tools/vurecomp/`: MIPS and VU1 static recompilers
-- `tools/modkit/`: `DATA.PAC` extraction and name tools
-- `config/`: IDA exports, symbol tables, overrides, and hooks
-- `scripts/`: PowerShell helpers for Windows (`recomp_ac5.ps1`, `ac5_adb.ps1`, `live_patch.ps1`)
-- `third_party/imgui/` & `third_party/lua/`: Dear ImGui & Lua 5.4.9 (plus untracked `third_party/SDL3/` checkout for Android)
-- `mods/` & `tests/mods/`: Mod directory and mod-layer test fixtures
-- `generated/`: Local recompiler output (gitignored)
+- `runtime/shaders/`: GLSL shaders compiled into SPIR-V at Android build time
+- `config/`: Symbol tables, overrides, and hooks
+- `scripts/`: PowerShell helpers for Android builds & wireless ADB testing (`ac5_adb.ps1`, `live_patch.ps1`, `recomp_ac5.ps1`)
+- `third_party/imgui/` & `third_party/lua/`: Dear ImGui & Lua 5.4.9 (plus untracked `third_party/SDL3/` checkout required for Android builds)
+- `mods/`: User mod directory & documentation
+- `tools/`: Legacy upstream tooling (unused by default Android builds)
 
 ---
 
 ## Troubleshooting
 
-- **CMake says `Cannot find source file: .../generated/ps2_func_table.c`:** Run the recompiler step (`recomp_ac5.ps1` / `ps2recomp`) first.
 - **Android build cannot find SDL3:** Clone SDL3 into `third_party/SDL3` (`release-3.4.x` branch).
-- **CMake can't find Vulkan, `sdl3`, or `glslc` (Desktop):** Verify MSYS2 UCRT64 `bin` is in `PATH` and `VULKAN_SDK` is set in a fresh terminal.
-- **Compiler warns `no musttail attribute`:** Upgrade to GCC 15+ (Desktop) or Android NDK r27+ / Clang 18+ (Android).
-- **`vk: cannot open shader`:** Keep the compiled `shaders/` directory next to `ac5.exe` (or set `PS2_SHADER_DIR`).
-- **`WATCHDOG: the guest delivered no field for 10 seconds`:** Pass `--watchdog 0` on Desktop.
+- **Android NDK / `glslc` errors:** Ensure Android NDK `27.3.13750724`, CMake `3.22.1`, and `compileSdk 35` are installed in `%LOCALAPPDATA%\Android\Sdk`.
+- **ISO not detected at startup:** Tap **Import ISO** on the Welcome Screen to select your NTSC-U (`SLUS-20851`) ISO via Android's file picker, or push `ac5.iso` to `/sdcard/Android/data/com.ac5recomp.android/files/ac5.iso` and tap **Re-scan Storage**.
+- **Wireless ADB shows `offline` or `unknown host service` on Windows:** A third-party `adb.exe` (such as Iriun Webcam) may occupy port `5037`; run Android SDK `adb.exe -P 5038 nodaemon server` and pass `-ServerPort 5038` to `.\scripts\ac5_adb.ps1`.
+- **Optional static AOT build fails looking for `generated/ps2_func_table.c`:** Only applies if `-Pps2Cleanroom=OFF` is passed explicitly; extract `SLUS_208.51` and run `.\scripts\recomp_ac5.ps1` first.
 
 ---
 

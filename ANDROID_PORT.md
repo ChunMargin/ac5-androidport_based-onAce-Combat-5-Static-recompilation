@@ -1,6 +1,8 @@
-# Ace Combat 5 Static Recompilation — Android Port (`arm64-v8a`)
+# Ace Combat 5 — Android Port (`arm64-v8a`)
 
-Unofficial port to **Android (`arm64-v8a`, Vulkan 1.3 + SDL3 + Dear ImGui + Touch Overlay)** based on [sal063/Ace-Combat-5-Static-recompilation](https://github.com/sal063/Ace-Combat-5-Static-recompilation).
+Unofficial **Android-only (`arm64-v8a`, Vulkan 1.3 + SDL3 + Dear ImGui + Touch Overlay)** port based on [sal063/Ace-Combat-5-Static-recompilation](https://github.com/sal063/Ace-Combat-5-Static-recompilation).
+
+> **Android-Only Scope:** This repository targets **Android (`arm64-v8a`)** exclusively, with no Desktop (Windows/Linux/macOS) builds or roadmap. For Desktop builds, see upstream [sal063/Ace-Combat-5-Static-recompilation](https://github.com/sal063/Ace-Combat-5-Static-recompilation).
 
 > **Legal Notice:** This repository does not include game files or copyrighted assets. You must supply your own personal copy of *Ace Combat 5: The Unsung War* (USA / `SLUS-20851`).
 
@@ -44,7 +46,13 @@ cd android
 Output APK: `android/app/build/outputs/apk/release/app-release.apk` (or `debug/app-debug.apk`). Both variants currently enable `isDebuggable=true` during development so `AGENT_CMD` and logcat diagnostics remain active.
 During Android builds, CMake compiles **18 SPIR-V shaders** into `android/app/src/main/assets/shaders/` using the NDK `glslc` (11 standard shaders + 3 mobile GPU compatibility variants: `gs_nodual.frag.spv`, `mesh_nodual.frag.spv`, `mesh_noclip.vert.spv` + 4 `-DNO_DISCARD` Early-Z opaque variants: `gs_opaque.frag.spv`, `gs_nodual_opaque.frag.spv`, `mesh_opaque.frag.spv`, `mesh_nodual_opaque.frag.spv`).
 
-### B. Optional Static AOT Build (with `generated/`)
+### B. Release Signing, Versioning & GitHub Actions CI
+
+- Versioning overrides in `android/app/build.gradle.kts`: `-Pps2VersionCode=<int>` / `AC5_VERSION_CODE` and `-Pps2VersionName=<str>` / `AC5_VERSION_NAME`.
+- Release keystore signing overrides: `-PandroidKeystorePath`, `-PandroidKeystorePassword`, `-PandroidKeyAlias`, `-PandroidKeyPassword` (or `ANDROID_KEYSTORE_*` env vars), plus optional `-Pps2Debuggable=false`.
+- Automated CI APK builds run via `.github/workflows/android-release.yml` (`workflow_dispatch`).
+
+### C. Optional Static AOT Build (with `generated/`)
 
 If you want to bundle AOT-compiled C functions from `tools/ps2recomp` instead of using the on-device ARM64 JIT, first extract `SLUS_208.51` (`3,634,092` bytes, SHA-256 `C3594227605307806592416DBD723BF5771952E279EE281A40DA305426667385`) and run:
 
@@ -54,7 +62,7 @@ cd android
 .\gradlew.bat assembleRelease -Pps2Cleanroom=OFF
 ```
 
-### C. Stub Smoke-Test Build (without `generated/`)
+### D. Stub Smoke-Test Build (without `generated/`)
 
 To test the Vulkan 1.3 pipeline, Dear ImGui, and Touch Overlay without guest execution:
 
@@ -80,6 +88,7 @@ cd android
 
 - **Settings, JIT & Pipeline Caches (Internal):** `/data/data/com.ac5recomp.android/files/` (`ac5_settings.ini`, `ac5_pipelines.{cache,keys}`, `ac5_arm64_cache.bin`, `ac5_image_cache.bin`)
 - **ISO / Disc, Memory Cards & Mods (External):** `/sdcard/Android/data/com.ac5recomp.android/files/` (`ac5.iso`, `saves/`, `mods/`)
+- **Android Launcher & TV Support:** Supports Android TV (`LEANBACK_LAUNCHER` + `tv_banner.xml`) and Android-only RecompLauncher save-sync via `RecompSaveDoor` (`{applicationId}.recompsaves` exposing `{external}/saves`, plus `RECOMPLAUNCHER=1` launch extra).
 
 ---
 
@@ -102,7 +111,7 @@ cd android
 
 ## 4. Mobile GPU Vulkan Compatibility (ARM Mali & Adreno)
 
-The Vulkan runtime (`runtime/src/ps2_video.c`) and shaders (`runtime/shaders/`) include hardware-capability-gated fallback paths while keeping desktop/Adreno behavior unchanged:
+The Vulkan runtime (`runtime/src/ps2_video.c`) and shaders (`runtime/shaders/`) include hardware-capability-gated fallback paths while keeping Adreno dual-source blending unchanged:
 
 - **Single-Source Alpha Fallback (`NO_DUAL_SRC_BLEND`):** GPUs such as ARM Mali-G615 MC6 report `dualSrcBlend=0`. When unsupported, the runtime loads `gs_nodual.frag.spv` and `mesh_nodual.frag.spv`, switches to `VK_BLEND_FACTOR_SRC_ALPHA` / `VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA`, and adjusts the `fba` bit in `pc.flags[0]`. GPUs with `dualSrcBlend=1` (e.g., Adreno) keep dual-source blending.
 - **Non-Clip Mesh Fallback (`NO_CLIP_DISTANCE`):** When `shaderClipDistance=0` is reported, `VkPhysicalDeviceFeatures2.shaderClipDistance` stays disabled and pipelines load `mesh_noclip.vert.spv`, avoiding `OpCapability ClipDistance` shader compiler crashes on Mali GPUs during 3D mesh/cutscene pipeline creation.
@@ -149,12 +158,13 @@ adb logcat -d -b crash -t 80
 
 | Module | Primary Role |
 | :--- | :--- |
-| [AC5Activity.java](android/app/src/main/java/com/ac5recomp/android/AC5Activity.java) | `SDLActivity`, immersive bars, `WindowInsets` JNI forwarding (`nativeSetSafeInsets`), SAF `ACTION_OPEN_DOCUMENT` ISO picker, and `AGENT_CMD` `BroadcastReceiver`. |
+| [AC5Activity.java](android/app/src/main/java/com/ac5recomp/android/AC5Activity.java) | `SDLActivity`, immersive bars, `WindowInsets` JNI forwarding (`nativeSetSafeInsets`), SAF `ACTION_OPEN_DOCUMENT` ISO picker, `RECOMPLAUNCHER=1` forwarding, and `AGENT_CMD` `BroadcastReceiver`. |
+| [RecompSaveDoor.java](android/app/src/main/java/com/recomplauncher/savedoor/RecompSaveDoor.java) | Android-only RecompLauncher verified save-sync `ContentProvider` serving `{external}/saves`. |
 | [ps2_android.c](runtime/src/ps2_android.c) | Internal/external storage paths, ISO/SAF FD discovery, atomic safe-area insets, setup overlay state, and 8 MB stack pthread helper. |
 | [ps2_cleanroom.c](runtime/src/ps2_cleanroom.c) | On-device ISO/ELF extractor, SHA-256 verification, ELF segment loader (`ac5_image_cache.bin`), and HLE override/hook dispatcher (`-DPS2_CLEANROOM`). |
 | [ps2_r5900_interp.c](runtime/src/ps2_r5900_interp.c) | R5900 EE interpreter (CPU, MMI, COP0, COP1 FPU, COP2 VU0) used as the differential oracle and JIT helper/fallback engine. |
 | [ps2_arm64_jit.c](runtime/src/ps2_arm64_jit.c) | Native ARM64 block-chained JIT compiler ([ps2_arm64_emit.h](runtime/include/ps2_arm64_emit.h)), W^X `mmap`/`mprotect` arena, differential self-test, and relocatable disk cache (`ac5_arm64_cache.bin`). |
-| [ps2_ui.cpp](runtime/src/ps2_ui.cpp) | UI state machine (`GAME`, `SETUP`, `SETTINGS`, `TOUCH_EDITOR`), setup overlay, shared widgets, and Desktop menu. |
+| [ps2_ui.cpp](runtime/src/ps2_ui.cpp) | UI state machine (`GAME`, `SETUP`, `SETTINGS`, `TOUCH_EDITOR`), setup overlay, and shared Dear ImGui widgets. |
 | [ps2_ui_mobile.cpp](runtime/src/ps2_ui_mobile.cpp) | Breakpoint-driven Mobile UI (`TABLET`, `COMPACT_LANDSCAPE`), `ui_theme.ini` parser, and `SimViewport`. |
 | [ps2_touch.cpp](runtime/src/ps2_touch.cpp) | Edge-anchored `responsive_v3` touch engine (9 clusters / 19 controls incl. `L3`/`R3`), 4 presets, and **Configure Touch Layout** editor. |
 | [ps2_android_agent.cpp](runtime/src/ps2_android_agent.cpp) | Synchronous `AGENT_CMD` JNI mailbox, JSON `ui dump` + layout validation serializer, `perf` telemetry, and DualShock 2 pad injector. |

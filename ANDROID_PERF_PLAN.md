@@ -11,7 +11,7 @@ Roadmap, architectural bottlenecks, target metrics, and A/B benchmark log for op
   - Qualcomm Snapdragon 7-series & 6-series / **Adreno 7xx & 6xx**
 - **Memory Constraint:** 6–8 GB shared UMA LPDDR (CPU RAM + Vulkan VRAM share one physical pool). Must stay comfortably below Android Low Memory Killer (LMK) thresholds in foreground and background.
 - **Thermal / Power Constraint:** Sustained 60 fields/s gameplay without big-core thermal throttling, GPU overdraw saturation, or background FUSE polling battery drain.
-- **Compatibility Invariant:** Every optimization must preserve `#ifdef __ANDROID__` / `#else` Desktop (`ac5`, `gsreplay`) parity and C23 / C++17 (`-fno-exceptions -fno-rtti`) build rules.
+- **Target & Compiler Invariant:** This repository is **Android-only (`arm64-v8a`)** with no Desktop (`ac5`, `gsreplay`) support or parity target. Every optimization must adhere to C23 / C++17 (`-fno-exceptions -fno-rtti`) rules and avoid breaking shared runtime compilation units.
 
 ---
 
@@ -53,7 +53,7 @@ Roadmap, architectural bottlenecks, target metrics, and A/B benchmark log for op
 
 ### Phase 5 — Mid-Range Preset Calibration & Sustained Validation
 - Fix first-boot Android preset state mismatch (`ps2_settings.c`) and calibrate mobile presets (*Low 1×*, *Medium 1.5×/2× + 2–4× AF*, *High 2.5–3×*, *Ultra 3–4×*).
-- Run sustained A/B gameplay & thermal benchmarks (5–10 min Mission 1 / Cutscene 1, background/resume LMK tests) across **Xiaomi 14T (Mali-G615)** and **Xiaomi Pad 7 (Adreno)**, plus Desktop (`ac5`, `gsreplay`) compile parity.
+- Run sustained A/B gameplay & thermal benchmarks (5–10 min Mission 1 / Cutscene 1, background/resume LMK tests) across **Xiaomi 14T (Mali-G615)** and **Xiaomi Pad 7 (Adreno)**.
 
 ---
 

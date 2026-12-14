@@ -6,15 +6,17 @@ Always-on repository rules for AI agents operating in this workspace (`ac5-andro
 
 ## 1. Project Identity & Core Constraints
 
-- **Target:** Unofficial **Android (`arm64-v8a`)** port of *Ace Combat 5: The Unsung War* (`SLUS-20851` NTSC-U) using **Vulkan 1.3 + SDL3 + Dear ImGui**.
-  - Default Android builds compile with `-DPS2_CLEANROOM=ON` (`ps2_cleanroom.c` on-device ISO/ELF extraction, `ps2_r5900_interp.c` R5900 oracle, and `ps2_arm64_jit.c` native ARM64 JIT with `ac5_arm64_cache.bin`), bundling zero copyrighted game binaries. Static AOT mode (`generated/`, `-Pps2Cleanroom=OFF`) remains intact for Desktop (`ac5`, `gsreplay`) and optional Android A/B builds.
+- **Target & Android-Only Repository Scope (Hard Rule):**
+  - This fork is **exclusively for Android (`arm64-v8a`)** using **Vulkan 1.3 + SDL3 + Dear ImGui + Touch Overlay**.
+  - **NO Desktop Support / NO Parity Roadmap:** There are **zero** Windows, Linux, macOS, or AppImage targets in scope, **no** Desktop parity requirements, and **no plans** to implement or maintain Desktop features. Users or contributors looking for Windows/Desktop builds must use upstream [sal063/Ace-Combat-5-Static-recompilation](https://github.com/sal063/Ace-Combat-5-Static-recompilation).
+  - **Do NOT Implement Desktop Work:** Never add or modify Desktop code, Desktop launcher manifests (`recomplauncher.json`), Desktop user-data/AppImage path routing, or `ac5`/`gsreplay` changes. Every integration (for example, Android-only RecompLauncher save-sync via `RecompSaveDoor`), UI change, shader fix, and optimization must target **Android (`arm64-v8a`) only**.
+  - Default Android builds compile with `-DPS2_CLEANROOM=ON` (`ps2_cleanroom.c` on-device ISO/ELF extraction, `ps2_r5900_interp.c` R5900 oracle, and `ps2_arm64_jit.c` native ARM64 JIT with `ac5_arm64_cache.bin`), bundling zero copyrighted game binaries. Optional static AOT A/B builds use `-Pps2Cleanroom=OFF`.
 - **Compiler & Language Rules (`CMakeLists.txt`):**
   - C sources compile as **C23**; C++ sources compile as **C++17 with `-fno-exceptions -fno-rtti`** and `-Wall -Wextra`.
   - Never use C++ exceptions (`try`/`catch`/`throw`), `dynamic_cast`, or `typeid`.
   - Headers included by C files (`ps2_android.h`, `ps2_ui.h`, `ps2_touch.h`, `ps2_android_agent.h`) MUST remain valid C23 inside `#ifdef __cplusplus extern "C" { #endif`.
-- **Cross-Platform & Target Parity:**
-  - Every source in `RUNTIME_SOURCES` compiles for Android (`main`) AND Desktop (`ac5`, `gsreplay`).
-  - Isolate Android-only code behind `#ifdef __ANDROID__` and keep valid `#else` stubs so Desktop and `gsreplay` never break or regress.
+- **Inherited Upstream Code Guardrail:**
+  - Inherited desktop source files/branches from upstream remain in the tree solely as legacy base code — do not expand, test, or route Android integrations into Desktop codepaths. Keep Android additions cleanly gated behind `#ifdef __ANDROID__` where shared runtime C/C++ files are built by Gradle/CMake.
   - Never modify `third_party/` (`SDL3`, `imgui`, `lua`).
 - **Static Recompilation Build & Debug Guardrails:**
   - **Never Clean the Build:** Never run `--clean-first`, `--target clean`, or delete `android/app/.cxx/`; always rely on incremental Ninja builds.
@@ -46,9 +48,13 @@ Do not re-introduce monolithic UI code or device-specific hardcoded pixel layout
 
 | Module | Responsibility |
 | :--- | :--- |
-| [AC5Activity.java](android/app/src/main/java/com/ac5recomp/android/AC5Activity.java) | Android `SDLActivity`, immersive bars, cutout/gesture `WindowInsets` JNI forwarding (`nativeSetSafeInsets`), and debuggable-only `AGENT_CMD` `BroadcastReceiver` (`nativeAgentCommand`). |
-| [ps2_android.c](runtime/src/ps2_android.c) | Internal/external storage paths, ISO/disc discovery, thread-safe safe-area insets (`ps2_android_get_safe_insets`), and 8 MB stack pthread helper. |
-| [ps2_ui.cpp](runtime/src/ps2_ui.cpp) | Explicit UI state machine (`ps2_ui_mode`: `GAME`, `SETUP`, `SETTINGS`, `TOUCH_EDITOR`), shared Dear ImGui widgets, Desktop 7-tab menu, setup overlay, and strict event consumption. |
+| [AC5Activity.java](android/app/src/main/java/com/ac5recomp/android/AC5Activity.java) | Android `SDLActivity`, immersive bars, cutout/gesture `WindowInsets` JNI forwarding (`nativeSetSafeInsets`), SAF `ACTION_OPEN_DOCUMENT` ISO picker, `RECOMPLAUNCHER=1` intent forwarding, and debuggable-only `AGENT_CMD` `BroadcastReceiver` (`nativeAgentCommand`). |
+| [RecompSaveDoor.java](android/app/src/main/java/com/recomplauncher/savedoor/RecompSaveDoor.java) | Android-only RecompLauncher verified save-sync `ContentProvider` serving `{external}/saves`. |
+| [ps2_android.c](runtime/src/ps2_android.c) | Internal/external storage paths, ISO/SAF FD discovery, atomic safe-area insets, setup overlay state, and 8 MB stack pthread helper. |
+| [ps2_cleanroom.c](runtime/src/ps2_cleanroom.c) | On-device ISO/ELF extractor, SHA-256 verification, ELF segment loader (`ac5_image_cache.bin`), and HLE override/hook dispatcher (`-DPS2_CLEANROOM`). |
+| [ps2_r5900_interp.c](runtime/src/ps2_r5900_interp.c) | R5900 EE interpreter (CPU, MMI, COP0, COP1 FPU, COP2 VU0) used as the differential oracle and JIT helper/fallback engine. |
+| [ps2_arm64_jit.c](runtime/src/ps2_arm64_jit.c) | Native ARM64 block-chained JIT compiler ([ps2_arm64_emit.h](runtime/include/ps2_arm64_emit.h)), W^X `mmap`/`mprotect` arena, differential self-test, and relocatable disk cache (`ac5_arm64_cache.bin`). |
+| [ps2_ui.cpp](runtime/src/ps2_ui.cpp) | Explicit UI state machine (`ps2_ui_mode`: `GAME`, `SETUP`, `SETTINGS`, `TOUCH_EDITOR`), shared Dear ImGui widgets, setup overlay, and strict event consumption. |
 | [ps2_ui_mobile.cpp](runtime/src/ps2_ui_mobile.cpp) | Android breakpoint-driven Mobile UI (`TABLET`, `COMPACT_LANDSCAPE`, landscape-only), `ui_theme.ini` live parser, `SimViewport`, and typography-scaled controls. |
 | [ps2_touch.cpp](runtime/src/ps2_touch.cpp) | Edge-anchored isotropic `responsive_v3` 9-cluster touch engine (incl. `L3`/`R3`), presets, floating sticks, 8-way D-Pad diagonal sweep, sticky hold hysteresis, and WYSIWYG **Configure Touch Layout** editor. |
 | [ps2_android_agent.cpp](runtime/src/ps2_android_agent.cpp) | Synchronous JNI `AGENT_CMD` JSON mailbox, render-thread ticker (`ps2_agent_tick()`), `ui dump` + layout validation serializer, and synthetic DualShock 2 pad injector. |
