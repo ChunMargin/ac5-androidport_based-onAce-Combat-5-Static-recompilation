@@ -2,6 +2,8 @@
 
 Unofficial **Android-only (`arm64-v8a`)** port and mobile optimization fork of *Ace Combat 5: The Unsung War* (`SLUS-20851` NTSC-U), powered by **Vulkan 1.3 + SDL3 + Dear ImGui + Touch Overlay**.
 
+> **Status — Very Early Development / Experimental Alpha Preview (`v0.2.0-alpha`):** This port is under active early development. Static Stage 1 replay performance improved significantly in Vulkan Passes 1–4, but live gameplay across varying altitudes and locations still encounters drops **below 20 FPS**.
+
 > **Android-Only Scope:** This repository is strictly focused on **Android (`arm64-v8a`)**. There is **no Desktop support** (Windows, Linux, macOS, or AppImage) and no plan to implement or maintain Desktop features. If you are looking for Windows or Desktop builds, please use the upstream project directly: **[sal063/Ace-Combat-5-Static-recompilation](https://github.com/sal063/Ace-Combat-5-Static-recompilation)**.
 
 > **Upstream Base Repository:** Built directly on **[sal063/Ace-Combat-5-Static-recompilation](https://github.com/sal063/Ace-Combat-5-Static-recompilation)** (Apache License 2.0). All credit for the original MIPS-to-C static recompiler (`tools/ps2recomp`), VU1 microprogram recompiler (`tools/vurecomp`), native renderer (`runtime/src/rn/`), and HLE PS2 kernel/IOP/GS/SPU2 runtime goes to **sal063** and upstream contributors.
@@ -32,10 +34,13 @@ The default Android build (`-DPS2_CLEANROOM=ON`) ships a lightweight `~6 MB` APK
   - `NO_DUAL_SRC_BLEND` (`*_nodual.frag.spv`) single-source alpha fallback for GPUs without `dualSrcBlend` (e.g., ARM Mali-G615 MC6).
   - `NO_CLIP_DISTANCE` (`mesh_noclip.vert.spv`) non-clip vertex variant when `shaderClipDistance=0`.
   - Android portrait-native swapchain `preTransform` identity handling (`swap_identity_fallback`).
-- **Mid-Range Memory, I/O & TBDR Optimizations (Phases 1–3 Complete):**
-  - Thread-safe LRU texture slot & `VkImage` recycling (`VK_MAX_TEXTURES = 8,192` + Android exact-size soft-cap reuse) preventing late-stage texture exhaustion.
-  - `-DNO_DISCARD` (`*_opaque.frag.spv`) fragment variants restoring hardware Early-Z / LRZ / FPK, `R16G16B16A16_SFLOAT` color-clip targets, transient `ov_comp` depth, `pread()` 2 MB VFS read-ahead cache, and `128 KB` chunked NuStream audio streaming.
-  - Verified live in Stage 1 (Mission 1) at **100.0% real-time guest EE clock (`59.9 fields/s`, `0` dropped fields)** with `arm64-jit` + persistent cache active on both **Xiaomi Pad 7 (Adreno 732)** (`~52–53 fps` host display at `2x` internal res, slightly GPU-bound) and **Xiaomi 14T (Mali-G615 MC6)** (`~29–34 fps` GPU-bound at `2x` due to framebuffer self-reads and high draw count), alongside **12/12 PASS** multi-aspect UI audits. **(Very early development — GPU/display-rate optimizations ongoing.)**
+- **Mid-Range Memory, I/O, TBDR & Vulkan Optimization Passes 1–4:**
+  - Thread-safe LRU texture slot & `VkImage` recycling (`VK_MAX_TEXTURES = 8,192` + Android `1,536` / `96 MB` soft-cap reuse) preventing late-stage texture exhaustion.
+  - `-DNO_DISCARD` (`*_opaque.frag.spv`) fragment variants restoring hardware Early-Z / LRZ / FPK, `AF3_1PASS` dual-source alpha-fail coalescing on Adreno (`dualSrcBlend=1`), `af3_defer` alpha-only draw deferral on Mali (`dualSrcBlend=0`), TBDR render-pass hints (`VK_ATTACHMENT_STORE_OP_NONE`, tight `renderArea`, safe `LOAD_OP_DONT_CARE`), targeted color/depth barriers, 4-byte delta push constants, mesh pre-bias + draw coalescing, paired barrier batching, `R16G16B16A16_SFLOAT` color-clip targets, transient `ov_comp` depth, `pread()` 2 MB VFS read-ahead cache, and `128 KB` chunked NuStream audio streaming.
+  - Deterministic `GSCAP2` DMA capture/replay benchmark runner (`ps2_android_replay.c`) and hardware per-pass Vulkan GPU timestamp profiler (`-ProfilePasses`). On the static Stage 1 capture (`180` fields, `scale=2x`, `exact_match=True`), Pass 4 (`d1272cb`) vs baseline (`50cfb50`) achieved:
+    - **Xiaomi Pad 7 (Adreno 732, `3200x2136`):** `gpu_scene` `19.637 -> 12.923 ms` (`-34.2%`, `72.66` GPU FPS), `draws/f` `3,542.7 -> 1,519.1` (`-57.1%`).
+    - **Xiaomi 14T (Mali-G615 MC6, `2712x1220`):** `gpu_scene` `22.990 -> 19.156 ms` (`-16.7%`, `50.71` GPU FPS), `draws/f` `3,542.7 -> 1,540.9` (`-56.5%`).
+  - **Known Issues & Next Roadmap:** While EE CPU runs at `100.0%` real-time guest clock (`59.9 fields/s`) and the single static Stage 1 replay improved substantially, live gameplay across different Stage 1 altitudes and locations still hits severe drops **below 20 FPS**. Next week's optimization cycle will capture a **4-scene** deterministic `GSCAP2` suite covering those scenes before resuming Pass 5+.
 - **Android Launcher & CI Release Support:** Includes Android-only RecompLauncher verified save-sync ([RecompSaveDoor.java](android/app/src/main/java/com/recomplauncher/savedoor/RecompSaveDoor.java) serving `{external}/saves`), Android TV `LEANBACK_LAUNCHER` banner ([tv_banner.xml](android/app/src/main/res/drawable/tv_banner.xml)), configurable release signing/versioning in [build.gradle.kts](android/app/build.gradle.kts), and automated APK release builds via [.github/workflows/android-release.yml](.github/workflows/android-release.yml).
 
 ---
@@ -86,7 +91,7 @@ Mods can be placed in `/sdcard/Android/data/com.ac5recomp.android/files/mods/`, 
 - `runtime/src/rn/`: Native 3D/HUD/sky/sun renderer
 - `runtime/shaders/`: GLSL shaders compiled into SPIR-V at Android build time
 - `config/`: Symbol tables, overrides, and hooks
-- `scripts/`: PowerShell helpers for Android builds & wireless ADB testing (`ac5_adb.ps1`, `live_patch.ps1`, `recomp_ac5.ps1`)
+- `scripts/`: PowerShell helpers for Android builds & wireless ADB testing (`ac5_adb.ps1`, `recomp_ac5.ps1`)
 - `third_party/imgui/` & `third_party/lua/`: Dear ImGui & Lua 5.4.9 (plus untracked `third_party/SDL3/` checkout required for Android builds)
 - `mods/`: User mod directory & documentation
 - `tools/`: Legacy upstream tooling (unused by default Android builds)

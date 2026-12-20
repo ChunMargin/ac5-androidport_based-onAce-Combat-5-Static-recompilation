@@ -116,7 +116,7 @@ The Vulkan runtime (`runtime/src/ps2_video.c`) and shaders (`runtime/shaders/`) 
 - **Single-Source Alpha Fallback (`NO_DUAL_SRC_BLEND`):** GPUs such as ARM Mali-G615 MC6 report `dualSrcBlend=0`. When unsupported, the runtime loads `gs_nodual.frag.spv` and `mesh_nodual.frag.spv`, switches to `VK_BLEND_FACTOR_SRC_ALPHA` / `VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA`, and adjusts the `fba` bit in `pc.flags[0]`. GPUs with `dualSrcBlend=1` (e.g., Adreno) keep dual-source blending.
 - **Non-Clip Mesh Fallback (`NO_CLIP_DISTANCE`):** When `shaderClipDistance=0` is reported, `VkPhysicalDeviceFeatures2.shaderClipDistance` stays disabled and pipelines load `mesh_noclip.vert.spv`, avoiding `OpCapability ClipDistance` shader compiler crashes on Mali GPUs during 3D mesh/cutscene pipeline creation.
 - **Android Portrait-Native Swapchain `preTransform` (`swap_identity_fallback`):** Portrait-native panels (e.g., Xiaomi 14T) report `caps.currentTransform = ROTATE_90_BIT_KHR` (`0x2`) in landscape. On Android, `create_swapchain()` selects `VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR` sized from `SDL_GetWindowSizeInPixels` and avoids swapchain rebuild loops on `VK_SUBOPTIMAL_KHR` when `swap_identity_fallback == 1`.
-- **Mobile Memory & TBDR Optimizations (Phases 2–3):** Thread-safe LRU texture slot recycling (`VK_MAX_TEXTURES = 8,192` + Android `3,072` / `128 MB` soft-cap exact-size reuse), `-DNO_DISCARD` Early-Z/LRZ/FPK fragment variants, `R16G16B16A16_SFLOAT` color-clip targets, transient `ov_comp` depth (`LAZILY_ALLOCATED` preferred), `sampler_mip` anisotropy honoring `ps2_cfg.anisotropy`, `128 KB` NuStream chunked audio streaming, and `pread()` 2 MB VFS read-ahead cache.
+- **Mobile Memory, TBDR & Vulkan Optimization Passes 1–4:** Thread-safe LRU texture slot recycling (`VK_MAX_TEXTURES = 8,192` + Android `1,536` / `96 MB` soft-cap exact-size reuse), `-DNO_DISCARD` Early-Z/LRZ/FPK fragment variants, `AF3_1PASS` dual-source alpha-fail coalescing on Adreno (`dualSrcBlend=1`) and `af3_defer` alpha-only draw deferral on Mali (`dualSrcBlend=0`), TBDR render-pass hints (`VK_ATTACHMENT_STORE_OP_NONE` on depth-readonly passes, tight `renderArea`, safe `LOAD_OP_DONT_CARE`), targeted color/depth barriers, 4-byte delta push constants, mesh pre-bias + draw coalescing, paired barrier batching, `R16G16B16A16_SFLOAT` color-clip targets, transient `ov_comp` depth (`LAZILY_ALLOCATED` preferred), `sampler_mip` anisotropy honoring `ps2_cfg.anisotropy`, `128 KB` NuStream chunked audio streaming, and `pread()` 2 MB VFS read-ahead cache.
 
 ---
 
@@ -127,6 +127,8 @@ All runtime logs (`ps2_log` / `ps2_fatal`) are forwarded to Android Logcat under
 ```powershell
 .\scripts\ac5_adb.ps1 status
 .\scripts\ac5_adb.ps1 bench -Seconds 10 -OutFile out/bench.json
+.\scripts\ac5_adb.ps1 capture -Frames 180 -OutFile out/bench_stage1.gscap
+.\scripts\ac5_adb.ps1 replay-bench -CapFile out/bench_stage1.gscap -Loops 3 -Warmup 1 -Scale 2 -ProfilePasses
 .\scripts\ac5_adb.ps1 pad "press cross 150"
 .\scripts\ac5_adb.ps1 logcat -Lines 150
 ```
@@ -162,7 +164,8 @@ adb logcat -d -b crash -t 80
 | [ps2_ui.cpp](runtime/src/ps2_ui.cpp) | UI state machine (`GAME`, `SETUP`, `SETTINGS`, `TOUCH_EDITOR`), setup overlay, and shared Dear ImGui widgets. |
 | [ps2_ui_mobile.cpp](runtime/src/ps2_ui_mobile.cpp) | Breakpoint-driven Mobile UI (`TABLET`, `COMPACT_LANDSCAPE`), `ui_theme.ini` parser, and `SimViewport`. |
 | [ps2_touch.cpp](runtime/src/ps2_touch.cpp) | Edge-anchored `responsive_v3` touch engine (9 clusters / 19 controls incl. `L3`/`R3`), 4 presets, and **Configure Touch Layout** editor. |
-| [ps2_android_agent.cpp](runtime/src/ps2_android_agent.cpp) | Synchronous `AGENT_CMD` JNI mailbox, JSON `ui dump` + layout validation serializer, `perf` telemetry, and DualShock 2 pad injector. |
+| [ps2_android_agent.cpp](runtime/src/ps2_android_agent.cpp) | Synchronous `AGENT_CMD` JNI mailbox, `perf` / `cap` telemetry, and DualShock 2 pad injector. |
+| [ps2_android_replay.c](runtime/src/ps2_android_replay.c) | Deterministic `GSCAP2` DMA replay runner, fidelity verifier, and per-pass GPU benchmark JSON output. |
 
 - Hardware progress log & checklist: [ANDROID_PORT_PROGRESS.md](ANDROID_PORT_PROGRESS.md)
 - Mid-range performance optimization plan & benchmarks: [ANDROID_PERF_PLAN.md](ANDROID_PERF_PLAN.md)

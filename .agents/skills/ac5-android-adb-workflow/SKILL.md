@@ -2,8 +2,8 @@
 name: ac5-android-adb-workflow
 description: >-
   Autonomous Android development, building, ADB debugging, live monitoring,
-  synthetic DualShock 2 input injection, and multi-aspect UI/Touch layout
-  auditing workflow for the Ace Combat 5 Android static recompilation port.
+  synthetic DualShock 2 input injection, and deterministic GSCAP2 replay
+  benchmarking workflow for the Ace Combat 5 Android port.
   Use whenever building the Android APK, editing Android UI or touch controls,
   debugging runtime/Vulkan/audio issues, or interacting with a connected
   Android device via ADB.
@@ -94,6 +94,7 @@ Because Vulkan/ImGui renders without Android `View` nodes, `AC5Activity.java` ex
   ```powershell
   .\scripts\ac5_adb.ps1 capture -Frames 180 -OutFile out/bench_stage1.gscap
   .\scripts\ac5_adb.ps1 replay-bench -CapFile out/bench_stage1.gscap -Loops 3 -Warmup 1 -Scale 2
+  .\scripts\ac5_adb.ps1 replay-bench -CapFile out/bench_stage1.gscap -Loops 3 -Warmup 1 -Scale 2 -NoPresent -ProfilePasses
   .\scripts\ac5_adb.ps1 bench -Seconds 10 -OutFile out/bench.json
   ```
 - **Non-Blocking Logcat Tail:**

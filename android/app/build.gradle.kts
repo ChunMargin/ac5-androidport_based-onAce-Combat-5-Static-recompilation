@@ -6,10 +6,10 @@ val stubProp = (project.findProperty("ps2AndroidStub")?.toString() ?: "OFF")
 val cleanroomProp = (project.findProperty("ps2Cleanroom")?.toString()
     ?: if (stubProp.equals("ON", ignoreCase = true)) "OFF" else "ON")
 val appVersionCode = (project.findProperty("ps2VersionCode")?.toString()
-    ?: System.getenv("AC5_VERSION_CODE"))?.toIntOrNull() ?: 1
+    ?: System.getenv("AC5_VERSION_CODE"))?.toIntOrNull() ?: 2
 val appVersionName = project.findProperty("ps2VersionName")?.toString()
     ?: System.getenv("AC5_VERSION_NAME")
-    ?: "0.1.0-alpha"
+    ?: "0.2.0-alpha"
 
 val ksPath = project.findProperty("androidKeystorePath")?.toString()
     ?: System.getenv("ANDROID_KEYSTORE_PATH")

@@ -57,7 +57,8 @@ Do not re-introduce monolithic UI code or device-specific hardcoded pixel layout
 | [ps2_ui.cpp](runtime/src/ps2_ui.cpp) | Explicit UI state machine (`ps2_ui_mode`: `GAME`, `SETUP`, `SETTINGS`, `TOUCH_EDITOR`), shared Dear ImGui widgets, setup overlay, and strict event consumption. |
 | [ps2_ui_mobile.cpp](runtime/src/ps2_ui_mobile.cpp) | Android breakpoint-driven Mobile UI (`TABLET`, `COMPACT_LANDSCAPE`, landscape-only), `ui_theme.ini` live parser, `SimViewport`, and typography-scaled controls. |
 | [ps2_touch.cpp](runtime/src/ps2_touch.cpp) | Edge-anchored isotropic `responsive_v3` 9-cluster touch engine (incl. `L3`/`R3`), presets, floating sticks, 8-way D-Pad diagonal sweep, sticky hold hysteresis, and WYSIWYG **Configure Touch Layout** editor. |
-| [ps2_android_agent.cpp](runtime/src/ps2_android_agent.cpp) | Synchronous JNI `AGENT_CMD` JSON mailbox, render-thread ticker (`ps2_agent_tick()`), `ui dump` + layout validation serializer, and synthetic DualShock 2 pad injector. |
+| [ps2_android_agent.cpp](runtime/src/ps2_android_agent.cpp) | Synchronous JNI `AGENT_CMD` JSON mailbox, render-thread ticker (`ps2_agent_tick()`), `perf` / `cap` handlers, and synthetic DualShock 2 pad injector. |
+| [ps2_android_replay.c](runtime/src/ps2_android_replay.c) | Deterministic `GSCAP2` DMA replay runner, fidelity verifier, and per-pass GPU benchmark JSON output. |
 
 ### Non-Negotiable UI Design Invariants
 1. **No Static Pixel Positions:** All touch clusters use edge-anchored isotropic thumb units (`u`) inside the hardware safe-area `[safe_l, safe_t, safe_r, safe_b]`.
@@ -74,7 +75,7 @@ When modifying Android runtime, ARM64 JIT, or Vulkan rendering behavior:
 1. **Read the Project Skill First:** Load `.agents/skills/ac5-android-adb-workflow/SKILL.md` for CLI flags, `AGENT_CMD` commands, and benchmark/crash triage procedures.
 2. **Telemetry-Driven Verification (No Routine UI Audits or Screenshots):**
    - Verify runtime health via `.\scripts\ac5_adb.ps1 status` and `.\scripts\ac5_adb.ps1 logcat`.
-   - Measure CPU, memory, and Vulkan 3D rendering A/B telemetry via `.\scripts\ac5_adb.ps1 bench` (`AGENT_CMD perf start/snapshot/stop`).
+   - Measure CPU, memory, and Vulkan 3D rendering A/B telemetry via `.\scripts\ac5_adb.ps1 bench` (`AGENT_CMD perf start/snapshot/stop`), and run deterministic static GPU benchmarks via `.\scripts\ac5_adb.ps1 capture` and `.\scripts\ac5_adb.ps1 replay-bench -ProfilePasses`.
    - Do NOT capture menu/UI screenshots or open UI settings menus during regular verification workflows; use `.\scripts\ac5_adb.ps1 screenshot` + `read_file` ONLY when explicitly requested by the user or when diagnosing a specific visual rendering bug.
 3. **Non-Blocking Logcat:** Never run bare blocking `adb logcat`. Always pass `-d -t <N>` (or `.\scripts\ac5_adb.ps1 logcat`).
 4. **No Unverified Claims:** Never report an APK build, ADB action, or runtime change as working unless you executed it after your final edit and directly observed the passing build, ADB, or JSON telemetry output.

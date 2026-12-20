@@ -42,7 +42,7 @@ Roadmap, architectural bottlenecks, target metrics, and A/B benchmark log for op
 - **Fix `sampler_mip` 16× AF Bug:** Respect `ps2_cfg.anisotropy` (stop forcing 16× AF on `0` / Low preset) and fix mipmap rebinding in `apply_sampler_settings()`.
 - **TBDR Render-Pass & Barrier Hygiene:** Remove unconditional frame-start/sun empty render passes, fix `d->date` breaking every consecutive draw, replace `ALL_COMMANDS_BIT, 0` barriers with precise masks, batch texture/mip barriers, use `LOAD_OP_DONT_CARE` in `colclip_resolve()`, and detect full-RT clear overwrites.
 - **Draw-Call Reduction & Vulkan 1.3 Dynamic States:** Batch `rn_vp_terrain` passes and coalesce `PS2_VK_NATIVE_MESH` draws, switch mesh indices to `UINT16`, share `pipe_cache` with ImGui, and adopt VK 1.3 dynamic states (`CULL_MODE`, `DEPTH_TEST_ENABLE`, `DEPTH_WRITE_ENABLE`, `DEPTH_COMPARE_OP`, `PRIMITIVE_TOPOLOGY`).
-- **Mobile Shaders & Pre-Rotation:** Eliminate 416-byte SSBO struct copy in `mesh.vert`, add `mediump` (FP16) qualifiers across GLSL shaders, stride `rn_vis.frag` (`64×64 -> 16×16`), and evaluate hardware pre-rotation (`caps.currentTransform`) to bypass SurfaceFlinger composition passes.
+- **Mobile Shaders & Pre-Rotation:** Eliminate 416-byte SSBO struct copy in `mesh.vert`, stride `rn_vis.frag` (`64×64 -> 16×16`), and evaluate hardware pre-rotation (`caps.currentTransform`) to bypass SurfaceFlinger composition passes. *(Note: `mediump` / FP16 GLSL qualifiers were A/B-tested on Adreno 732 and **rejected** after causing a `+30.6%` / `+5.55 ms` GPU regression; shaders were reverted to baseline `50cfb50`.)*
 
 ### Phase 4 — ARM64 CPU, NEON SIMD, Toolchain & big.LITTLE Scheduling
 - **Compiler & Linker (`CMakeLists.txt`, `build.gradle.kts`):** Enable `-fvisibility=hidden` (preserving `JNIEXPORT`/`SDL_main`), expand `HOT_SOURCES` (`-O3`) to `ps2_video.c`, `ps2_ipu.c`, `ps2_gfxq.c`, `ps2_core.c`, `ps2_spu2.c`, `ps2_nustream.c`, and all `rn/*.c`; enable `-moutline-atomics` (LSE); benchmark `GEN_OPT = -O2` and ThinLTO (`-flto=thin`), plus a non-debuggable `benchmark` buildType (`profileable`).
@@ -79,3 +79,58 @@ Roadmap, architectural bottlenecks, target metrics, and A/B benchmark log for op
 | M2 ARM64 JIT + `rn_vp` (NoPhases) | Xiaomi Pad 7 (`Adreno (TM) 732`) | Stage 1 In-Flight (`rt_scale=2`, `3200x2136`) | `52.23` | `17.84` / `22.36` / `26.25` (`record=10.97`, `pres=6.59`) | `18.75` (`17.83` / `0.92`, max `26.29`) | `404.5` / `463.8` | `3526.8` | `0.00` | **EE clock `59.88 fields/s` (`100.0%` RT, `0` dropped)**; `jit` `25,554` blocks (`7,318 KiB`, `cache_hit=true`); `17.0` selfreads/f; `373/539` frames > 16.68ms (GPU `18.8 ms` bound) |
 | M2 ARM64 JIT + `rn_vp` (Phases) | Xiaomi 14T (`Mali-G615 MC6`) | Stage 1 In-Flight (`rt_scale=2`, `2712x1220`) | `33.93` | `28.70` / `34.77` / `37.18` (`record=5.97`, `pres=22.23`) | `27.46` (`26.81` / `0.66`, max `35.00`) | `1171.1` / `1182.2` | `3198.4` | `0.00` | **EE clock `59.86 fields/s` (`100.0%` RT, `0` dropped)**; `15.2` selfreads/f (`5,287/348`); `tex_count=7,319` (`179.7 MB`); `gfxq` `15.08 ms/f` (`vif 4.51`, `trx 3.38`, `tex 2.52`, `unpack 1.97`) |
 | M2 ARM64 JIT + `rn_vp` (NoPhases) | Xiaomi 14T (`Mali-G615 MC6`) | Stage 1 In-Flight (`rt_scale=2`, `2712x1220`) | `29.39` | `33.86` / `36.16` / `41.23` (`record=6.30`, `pres=27.13`) | `32.99` (`32.36` / `0.63`, max `36.17`) | `1186.0` / `1186.9` | `3743.5` | `0.00` | **EE clock `59.87 fields/s` (`100.0%` RT, `0` dropped)**; `jit` `25,470` blocks (`7,345 KiB`); **`17.0` selfreads/f (`5,083/299`)**; `299/299` frames GPU-bound on Mali TBDR at `2x` |
+
+---
+
+## 4. Deterministic Static Replay Benchmark Log (`bench_stage1.gscap`, `scale=2x`)
+
+> Static DMA replay configuration: `out/bench_stage1.gscap` (`180` fields, `1,340,119` records, `46.93 MB` stream), `rt_scale=2`, `warmup=1`, `loops=3`, `present_mode=immediate`. Every run below verified **`exact_match=True` (`0` mismatch fields)**.
+
+### Xiaomi Pad 7 — Snapdragon 7+ Gen 3 / Adreno (TM) 732 (`dualSrcBlend=1`, `3200x2136`)
+
+| Stage (Commit) | `gpu_scene` (ms) | `gpu_total` (ms) | GPU FPS | `-NoPresent` `gpu_scene` (ms) | `host_record` (ms) | `wall` / field (ms) | Eff FPS | `draws/f` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Baseline (`50cfb50`) | `19.637` | `20.410` | `49.04` | `19.168` | `9.833` | `25.966` | `38.90` | `3,542.7` |
+| Pass 1+2 C (`e964741`) | `18.160` | `18.924` | `52.84` | `18.063` | `8.516` | `23.053` | `43.46` | `3,019.7` |
+| Pass 3 (`ea56e29`) | `18.034` | `18.791` | `53.22` | `18.073` | `8.998` | `23.204` | `43.10` | `3,019.7` |
+| **Pass 4 (`d1272cb`)** | **`12.923`** (`-34.2%`) | **`13.823`** | **`72.66`** | **`13.240`** | **`7.125`** | **`19.527`** | **`51.33`** | **`1,519.1`** (`-57.1%`) |
+
+### Xiaomi 14T — Dimensity 8300-Ultra / ARM Mali-G615 MC6 (`dualSrcBlend=0`, `2712x1220`)
+
+| Stage (Commit) | `gpu_scene` (ms) | `gpu_total` (ms) | GPU FPS | `-NoPresent` `gpu_scene` (ms) | `host_record` (ms) | `wall` / field (ms) | Eff FPS | `draws/f` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Baseline (`50cfb50`) | `22.990` | `23.547` | `42.49` | `23.139` | `4.581` | `24.993` | `40.04` | `3,542.7` |
+| Pass 1+2 C (`e964741`) | `20.784` | `21.338` | `46.89` | `20.859` | `4.457` | `23.153` | `43.25` | `3,019.7` |
+| Pass 3 (`ea56e29`) | `20.434` | `21.003` | `47.63` | `20.547` | `4.394` | `22.616` | `44.24` | `3,019.7` |
+| **Pass 4 (`d1272cb`)** | **`19.156`** (`-16.7%`) | **`19.727`** | **`50.71`** | **`19.224`** | **`3.493`** | **`21.481`** | **`46.61`** | **`1,540.9`** (`-56.5%`) |
+
+### Shared 180-Field Counters (Baseline → Pass 4)
+
+- `rp_begins`: `13,674` (`76.0/f`) → `12,414` (`69.0/f`, **`-9.2%`**)
+- `snap_copies`: `4,860` (`27.0/f`) → `3,600` (`20.0/f`, **`-25.9%`**)
+- `date_snaps`: `1,800` → `540` (**`-70.0%`**)
+- `mesh_draws`: `341,144` → `247,004` (**`-27.6%`**)
+
+### Pass 4 Per-Pass GPU Timestamp Profiler Findings (Frame 240, `-ProfilePasses`)
+
+- **Adreno 732 (`sum_gpu_ms = 12.016 ms`, `90` spans):**
+  - Span `#052` (alpha-fail `afail=3` split pass): dropped `10.662 ms → 3.941 ms` (**`-63.0%`**, `23` draws, `pipe_binds = 1,510`) via `AF3_1PASS` dual-source coalescing.
+  - Span `#010` (`1,242` `mesh_mat` draws): **`3.705 ms` (`30.8%`)** — primary remaining GPU/CPU target alongside `host_record_ms = 7.125 ms`.
+- **Mali-G615 MC6 (`sum_gpu_ms = 18.394 ms`, `90` spans):**
+  - Span `#052`: dropped `10.580 ms → 9.528 ms` (`-9.9%`, **`51.8%`** of frame GPU time, `44` draws) — because `dualSrcBlend=0` lacks hardware `SRC1_COLOR` blending, Mali still executes 2 fragment passes (`af3_defer` batches the deferred alpha-only pass).
+  - Span `#010`: `0.907 ms` (`4.9%`).
+
+---
+
+## 5. Next Optimization Cycle — 4-Scene Multi-Altitude Suite (Paused After Pass 4)
+
+Performance optimization is intentionally paused at `v0.2.0-alpha` (`d1272cb`) so the next engineering session can build a broader regression harness before tuning further:
+
+- **Why a Single Scene Is Not Enough:** Despite major gains on `bench_stage1.gscap`, live testing across varying altitudes (high/low) and locations in Stage 1 still triggers severe drops **below 20 FPS** in unprofiled camera angles/effects.
+- **Next Week's Plan:**
+  1. Capture **4 distinct heavy Stage 1 scenes** (spanning high/low altitudes and locations where `< 20 FPS` drops occur) as deterministic `GSCAP2` files.
+  2. Run baseline `replay-bench` + `-ProfilePasses` across all 4 scenes on both Xiaomi Pad 7 (Adreno 732) and Xiaomi 14T (Mali-G615 MC6).
+  3. Resume Pass 5+ targeting:
+     - **Mali-G615:** Eliminating or cheapening the 2nd fragment pass in Span `#052` (e.g., dead RT alpha-write elimination / `sample_region_repeat_up()` cost).
+     - **Adreno 732:** Reducing `host_record_ms` (`7.125 ms`) and batching `mesh_mat` draws in Span `#010` (`3.705 ms`, `1,242` draws).
+     - Any new hot passes revealed by the 4-scene `< 20 FPS` captures.
