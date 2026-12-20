@@ -126,15 +126,10 @@ All runtime logs (`ps2_log` / `ps2_fatal`) are forwarded to Android Logcat under
 
 ```powershell
 .\scripts\ac5_adb.ps1 status
-.\scripts\ac5_adb.ps1 ui-dump
-.\scripts\ac5_adb.ps1 audit-ui
 .\scripts\ac5_adb.ps1 bench -Seconds 10 -OutFile out/bench.json
-.\scripts\ac5_adb.ps1 tap-control -Control MENU
 .\scripts\ac5_adb.ps1 pad "press cross 150"
 .\scripts\ac5_adb.ps1 logcat -Lines 150
 ```
-
-`.\scripts\live_patch.ps1` is also available to push `ui_theme.ini` or `touch_layout.ini` hot-patches directly without recompiling.
 
 Manual `adb` logcat commands:
 

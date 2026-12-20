@@ -166,6 +166,7 @@ if(ANDROID)
     find_package(SDL3 REQUIRED CONFIG)
   endif()
 
+  list(APPEND RUNTIME_SOURCES runtime/src/ps2_android_replay.c)
   add_library(main SHARED ${RUNTIME_SOURCES} ${GENERATED_SOURCES})
   target_include_directories(main PRIVATE runtime/include "${GEN_DIR}"
                                           ${IMGUI_DIR} ${IMGUI_DIR}/backends)

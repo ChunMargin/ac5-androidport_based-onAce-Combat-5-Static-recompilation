@@ -56,6 +56,12 @@ typedef struct {
     double gpu_scene_ms;
     double gpu_upscale_ms;
     uint64_t draws;
+    uint64_t mesh_draws;
+    uint64_t rp_begins;
+    uint64_t snap_copies;
+    uint64_t date_snaps;
+    uint64_t rt_switches;
+    uint64_t colclips;
     uint64_t uploads;
     uint64_t selfreads;
     uint64_t new_pipes;
@@ -81,6 +87,9 @@ void ps2_gfxq_perf_snapshot(ps2_gfxq_perf_t *out);
 
 void ps2_vk_perf_set(int on, int reset);
 void ps2_vk_perf_snapshot(ps2_vk_perf_t *out);
+void ps2_vk_set_bench_mode(int mode);
+void ps2_vk_flush_perf(void);
+void ps2_vk_bench_reset_pass(void);
 
 #ifdef __cplusplus
 }

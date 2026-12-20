@@ -27,6 +27,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include "ps2_android.h"
+#include "ps2_android_replay.h"
 #include "ps2_touch.h"
 #endif
 
@@ -851,6 +852,10 @@ int main(int argc, char **argv) {
 #endif
     ps2_gs_init();
     ps2_vu1_init();
+#ifdef __ANDROID__
+    if (ps2_android_replay_bench_configured())
+        return ps2_android_replay_bench_run();
+#endif
     if (want_gs_test) return ps2_gs_selftest();
     if (want_hle_test) {
         extern int ps2_hle_selftest(const char *disc);

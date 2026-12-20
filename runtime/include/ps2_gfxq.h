@@ -19,6 +19,7 @@ void ps2_gfxq_report(void);
 void ps2_gfxq_drain(void);
 
 int  ps2_gfxq_blocks_capture(void);
+void ps2_gfxq_request_sync_for_capture(void);
 
 void ps2_gfxq_vif_qw(int ch, const ps2_reg128 *qw, u32 qwc);
 void ps2_gfxq_gif_qw(const ps2_reg128 *qw, u32 qwc);

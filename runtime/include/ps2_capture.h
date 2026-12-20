@@ -118,9 +118,22 @@ void ps2_cap_maybe_start(void);
 void ps2_cap_request(const char *path, int frames);
 void ps2_cap_request_ex(const char *path, int frames, int level);
 
+typedef struct {
+    int active;
+    int pending;
+    int finished;
+    int truncated;
+    int fields_done;
+    int fields_target;
+    u64 bytes_written;
+    char path[512];
+} ps2_cap_status_t;
+
 void ps2_cap_toggle(void);
 void ps2_cap_stop(const char *why);
+void ps2_cap_request_stop(void);
 int  ps2_cap_active(void);
+void ps2_cap_get_status(ps2_cap_status_t *out);
 void ps2_cap_configure(const char *path, int frames, int level);
 void ps2_cap_arm_at(u32 field);
 void ps2_cap_report(void);

@@ -51,7 +51,6 @@ Because Vulkan/ImGui renders without Android `View` nodes, `AC5Activity.java` ex
 ### Send Any Live Command
 ```powershell
 .\scripts\ac5_adb.ps1 cmd "status"
-.\scripts\ac5_adb.ps1 ui-dump
 ```
 
 ### Complete `AGENT_CMD` Reference
@@ -60,6 +59,7 @@ Because Vulkan/ImGui renders without Android `View` nodes, `AC5Activity.java` ex
 | :--- | :--- | :--- |
 | **Telemetry** | `ping` / `status` | Returns JSON: `pid`, `ui_mode`, `tab`, `waiting_for_disc`, `vblank_fields`, `host_fps`, `internal_scale`, `viewport`, `reloads`. |
 | **Perf Bench** | `perf start [phases\|nophases]` / `perf snapshot` / `perf stop` | Controls live CPU phase (`cntvct_el0`), `gfxq`, `vu1`, `vk-speed`, `gpu-speed` timestamps, and `/proc/self/status` memory counters; also writes `<external>/agent_perf.json`. |
+| **GSCAP2 Capture** | `cap start [frames] [filename]` / `cap status` / `cap stop` | Switches `gfxq` to sync at the field boundary and records a deterministic `GSCAP2` DMA capture into `<external>/<filename>` (default `180` fields, `bench_stage1.gscap`). |
 | **Introspection** | `ui dump` | Returns full `status` + `validation` (`valid`, `overlap_count`, `out_of_bounds_count`, `overlaps`, `oob`) + all 9 `clusters` + all 19 `controls` (`cx,cy,hw,hh,visible,held`), and writes `/sdcard/Android/data/com.ac5recomp.android/files/agent_state.json`. |
 | **UI Mode & Menu** | `ui mode <game\|settings\|touch_editor>` | Switches UI mode directly without guessing screen tap coordinates. |
 | | `menu open` / `menu close` / `menu toggle` / `menu tab <0..4>` | Controls Mobile Settings tabs (`0=Quick, 1=Display, 2=Graphics, 3=Touch, 4=Gamepad`). |
@@ -73,36 +73,12 @@ Because Vulkan/ImGui renders without Android `View` nodes, `AC5Activity.java` ex
 | **Pad Injection** | `pad press <action> [ms]` | Injects synthetic DualShock 2 button press (`start, select, cross/x, circle/o, triangle/t, square/s, up, down, left, right, l1, r1, l2, r2, l3, r3`). |
 | | `pad stick <left\|right> <x> <y> [ms]` | Deflects stick (`-1.0..1.0`) for `ms` milliseconds (`20..10000`). |
 | | `pad clear` | Immediately releases all synthetic pad overrides. |
-| **Runtime** | `preset <0..3>` / `fps on\|off` / `rescan` / `reload` | Switches graphics preset (`0=Low..3=Ultra`), FPS HUD, triggers ISO rescan, or forces `ui_theme.ini` + `touch_layout.ini` reload. |
+| **Runtime** | `preset <0..3>` / `fps on\|off` / `rescan` / `reload` | Switches graphics preset (`0=Low..3=Ultra`), FPS HUD, triggers ISO rescan, or forces config reload. |
 
 ---
 
-## 4. JSON-Only UI Auditing & Live Hot-Patch Workflow
+## 4. Autonomous Input & Gameplay Navigation
 
-Never tune UI layouts blindly or capture routine menu screenshots:
-
-1. **Automated Multi-Aspect Structural Audit (4 Landscape Form Factors × 3 Modes):**
-   ```powershell
-   .\scripts\ac5_adb.ps1 audit-ui
-   ```
-   Checks `native`, `phone_20_9` (`2400x1080 @ 3.0`), `phone_16_9` (`1920x1080 @ 3.0`), and `foldable_4_3` (`2208x1840 @ 2.75`) across `game`, `settings`, and `touch_editor`. Verifies `overlap_count == 0` and `out_of_bounds_count == 0`, then automatically resets `viewport reset` and `ui mode game`.
-2. **Screenshots Only When Requested or Triaging Rendering Artifacts:**
-   Do NOT capture menu/UI screenshots as part of regular checks. Only use `.\scripts\ac5_adb.ps1 screenshot -OutFile out/screen.png` (or `-CaptureScreenshots`) when explicitly requested by the user or investigating a visual rendering glitch.
-3. **Theme / Settings Hot-Patch Without Recompiling:**
-   Edit `out/ui_theme.ini` or `out/touch_layout.ini` locally and push:
-   ```powershell
-   .\scripts\live_patch.ps1 -Theme out/ui_theme.ini
-   ```
-
----
-
-## 5. Autonomous Input & Gameplay Navigation
-
-- **Tap an On-Screen Control by Name (Uses `ui dump` Exact Coordinates):**
-  ```powershell
-  .\scripts\ac5_adb.ps1 tap-control -Control MENU
-  .\scripts\ac5_adb.ps1 tap-control -Control R1 -DurationMs 600
-  ```
 - **Navigate PS2 Menus / Test Flight Controls Deterministically (No Touch Needed):**
   ```powershell
   .\scripts\ac5_adb.ps1 pad "press start 150"
@@ -112,12 +88,13 @@ Never tune UI layouts blindly or capture routine menu screenshots:
 
 ---
 
-## 6. Runtime Monitoring & Crash Triage
+## 5. Runtime Monitoring & Crash Triage
 
 - **Automated CPU/GPU/Memory A/B Benchmarking:**
   ```powershell
+  .\scripts\ac5_adb.ps1 capture -Frames 180 -OutFile out/bench_stage1.gscap
+  .\scripts\ac5_adb.ps1 replay-bench -CapFile out/bench_stage1.gscap -Loops 3 -Warmup 1 -Scale 2
   .\scripts\ac5_adb.ps1 bench -Seconds 10 -OutFile out/bench.json
-  .\scripts\ac5_adb.ps1 bench -Seconds 10 -NoPhases -ServerPort 5038
   ```
 - **Non-Blocking Logcat Tail:**
   ```powershell

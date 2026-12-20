@@ -5,6 +5,8 @@
 #include "ps2_ui_mobile.h"
 #include "ps2_settings.h"
 #include "ps2_perf.h"
+#include "ps2_capture.h"
+#include "ps2_gfxq.h"
 #ifdef PS2_CLEANROOM
 #include "ps2_arm64_jit.h"
 #endif
@@ -353,7 +355,7 @@ void write_perf_json(char *out, int cap, const char *state_label) {
         "\"max\":{\"fence\":%.3f,\"acquire\":%.3f,\"record\":%.3f,\"submit\":%.3f,\"present\":%.3f,\"total\":%.3f},"
         "\"p50\":%.3f,\"p95\":%.3f,\"p99\":%.3f},"
         "\"gpu_ms\":{\"samples\":%llu,\"avg\":%.3f,\"max\":%.3f,\"scene\":%.3f,\"upscale\":%.3f},"
-        "\"draws\":%llu,\"draws_per_frame\":%.1f,\"uploads\":%llu,\"selfreads\":%llu,"
+        "\"draws\":%llu,\"draws_per_frame\":%.1f,\"mesh_draws\":%llu,\"rp_begins\":%llu,\"snap_copies\":%llu,\"date_snaps\":%llu,\"rt_switches\":%llu,\"colclips\":%llu,\"uploads\":%llu,\"selfreads\":%llu,"
         "\"new_pipes\":%llu,\"pipe_compile_ms\":%.3f,\"npipes\":%u,"
         "\"tex_count\":%u,\"tex_mb\":%.2f,\"swap_w\":%u,\"swap_h\":%u,\"rt_scale\":%d,"
         "\"dual_src_blend\":%d,\"clip_distance\":%d},",
@@ -367,6 +369,9 @@ void write_perf_json(char *out, int cap, const char *state_label) {
         (unsigned long long)vk.gpu_samples, vk.gpu_avg_ms, vk.gpu_max_ms,
         vk.gpu_scene_ms, vk.gpu_upscale_ms,
         (unsigned long long)vk.draws, draws_per_f,
+        (unsigned long long)vk.mesh_draws, (unsigned long long)vk.rp_begins,
+        (unsigned long long)vk.snap_copies, (unsigned long long)vk.date_snaps,
+        (unsigned long long)vk.rt_switches, (unsigned long long)vk.colclips,
         (unsigned long long)vk.uploads, (unsigned long long)vk.selfreads,
         (unsigned long long)vk.new_pipes, vk.pipe_compile_ms, vk.npipes,
         vk.tex_count, (double)vk.tex_bytes / (1024.0 * 1024.0),
@@ -629,6 +634,85 @@ int ps2_agent_exec_command(const char *raw_cmd, char *out_json, int out_cap) {
         g_inj_val[base + 3] = x > 0.0f ?  x : 0.0f;
         for (int k = 0; k < 4; k++) g_inj_until_ms[base + k] = until;
         write_status_json(out_json, out_cap, false);
+        return 1;
+    }
+
+    if (std::strcmp(cmd, "cap status") == 0) {
+        ps2_cap_status_t st;
+        ps2_cap_get_status(&st);
+        char esc[1024];
+        size_t pos = 0;
+        esc[0] = 0;
+        json_append_escaped(esc, sizeof(esc), &pos, st.path);
+        std::snprintf(out_json, (size_t)out_cap,
+            "{\"ok\":true,\"active\":%s,\"pending\":%s,\"finished\":%s,"
+            "\"truncated\":%s,\"fields_done\":%d,\"fields_target\":%d,"
+            "\"bytes\":%llu,\"gfxq_on\":%s,\"path\":\"%s\"}",
+            st.active ? "true" : "false",
+            st.pending ? "true" : "false",
+            st.finished ? "true" : "false",
+            st.truncated ? "true" : "false",
+            st.fields_done, st.fields_target,
+            (unsigned long long)st.bytes_written,
+            ps2_gfxq_on ? "true" : "false",
+            esc);
+        return 1;
+    }
+    if (std::strcmp(cmd, "cap start") == 0 || std::strncmp(cmd, "cap start ", 10) == 0) {
+        int frames = 180;
+        char fname[128] = "bench_stage1.gscap";
+        if (cmd[9] == ' ') {
+            std::sscanf(cmd + 10, "%d %127s", &frames, fname);
+        }
+        frames = std::clamp(frames, 1, 1800);
+        if (!fname[0] || std::strstr(fname, "..") || std::strchr(fname, '/') || std::strchr(fname, '\\')) {
+            write_error_json(out_json, out_cap, "invalid_capture_filename");
+            return 0;
+        }
+        char full_path[1200];
+        std::snprintf(full_path, sizeof(full_path), "%s/%s", ps2_android_external_dir(), fname);
+        ps2_gfxq_request_sync_for_capture();
+        ps2_cap_request_ex(full_path, frames, PS2_CAP_LEVEL_DMA);
+        ps2_cap_status_t st;
+        ps2_cap_get_status(&st);
+        char esc[1024];
+        size_t pos = 0;
+        esc[0] = 0;
+        json_append_escaped(esc, sizeof(esc), &pos, st.path);
+        std::snprintf(out_json, (size_t)out_cap,
+            "{\"ok\":true,\"active\":%s,\"pending\":%s,\"finished\":%s,"
+            "\"truncated\":%s,\"fields_done\":%d,\"fields_target\":%d,"
+            "\"bytes\":%llu,\"gfxq_on\":%s,\"path\":\"%s\"}",
+            st.active ? "true" : "false",
+            st.pending ? "true" : "false",
+            st.finished ? "true" : "false",
+            st.truncated ? "true" : "false",
+            st.fields_done, st.fields_target,
+            (unsigned long long)st.bytes_written,
+            ps2_gfxq_on ? "true" : "false",
+            esc);
+        return 1;
+    }
+    if (std::strcmp(cmd, "cap stop") == 0) {
+        ps2_cap_request_stop();
+        ps2_cap_status_t st;
+        ps2_cap_get_status(&st);
+        char esc[1024];
+        size_t pos = 0;
+        esc[0] = 0;
+        json_append_escaped(esc, sizeof(esc), &pos, st.path);
+        std::snprintf(out_json, (size_t)out_cap,
+            "{\"ok\":true,\"active\":%s,\"pending\":%s,\"finished\":%s,"
+            "\"truncated\":%s,\"fields_done\":%d,\"fields_target\":%d,"
+            "\"bytes\":%llu,\"gfxq_on\":%s,\"path\":\"%s\"}",
+            st.active ? "true" : "false",
+            st.pending ? "true" : "false",
+            st.finished ? "true" : "false",
+            st.truncated ? "true" : "false",
+            st.fields_done, st.fields_target,
+            (unsigned long long)st.bytes_written,
+            ps2_gfxq_on ? "true" : "false",
+            esc);
         return 1;
     }
 

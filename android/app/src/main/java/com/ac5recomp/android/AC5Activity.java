@@ -72,6 +72,31 @@ public class AC5Activity extends SDLActivity {
             } catch (Exception ignored) {
             }
         }
+        if (isDebuggableApp()) {
+            String[] benchKeys = new String[] {
+                "PS2_REPLAY_BENCH",
+                "PS2_REPLAY_WARMUP",
+                "PS2_REPLAY_LOOPS",
+                "PS2_REPLAY_FIELDS",
+                "PS2_REPLAY_NOPRESENT",
+                "PS2_REPLAY_PHASES",
+                "PS2_REPLAY_OUT",
+                "PS2_UPSCALE",
+                "PS2_PRESENT_MODE",
+                "PS2_ASYNC_GFX"
+            };
+            for (String key : benchKeys) {
+                try {
+                    String val = launchIntent != null ? launchIntent.getStringExtra(key) : null;
+                    if (val != null && !val.isEmpty()) {
+                        Os.setenv(key, val, true);
+                    } else {
+                        Os.unsetenv(key);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

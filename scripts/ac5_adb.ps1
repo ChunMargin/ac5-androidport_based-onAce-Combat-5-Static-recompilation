@@ -1,6 +1,6 @@
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("status", "cmd", "ui-dump", "audit-ui", "bench", "tap-control", "pad", "screenshot", "logcat", "build-deploy", "help")]
+    [ValidateSet("status", "cmd", "bench", "capture", "replay-bench", "pad", "screenshot", "logcat", "build-deploy", "help")]
     [string]$Action = "help",
 
     [Parameter(Position = 1)]
@@ -8,15 +8,18 @@ param(
 
     [string]$Device = "",
     [string]$Command = "",
-    [string]$Control = "",
-    [int]$DurationMs = 150,
     [int]$Seconds = 10,
     [int]$Lines = 120,
     [int]$ServerPort = 0,
-    [string]$OutDir = "out/ui_audit",
+    [int]$Frames = 180,
+    [int]$Loops = 3,
+    [int]$Warmup = 1,
+    [int]$Scale = 2,
+    [string]$CapFile = "",
+    [string]$PresentMode = "immediate",
     [string]$OutFile = "",
-    [switch]$CaptureScreenshots,
     [switch]$NoPhases,
+    [switch]$NoPresent,
     [switch]$Release,
     [switch]$Stub,
     [switch]$Static,
@@ -68,12 +71,13 @@ Usage:
 
 Actions:
   status                         Check ADB connection, app PID, and query AGENT_CMD status JSON
-  cmd "<cmd>"                    Send synchronous command (e.g. "ui mode settings", "preset 2")
-  ui-dump                        Dump full UI state, layout validation, and all control coordinates
-  audit-ui [-CaptureScreenshots] Test native + 20:9 + 16:9 + 4:3 landscape across game/settings/touch_editor
+  cmd "<cmd>"                    Send synchronous command (e.g. "preset 2", "fps on")
   bench [-Seconds 10] [-NoPhases] [-OutFile <path>]
                                  Run timed perf start/stop session and collect CPU/GPU/VRAM/RSS telemetry JSON
-  tap-control -Control <KEY>     Resolve exact coordinates from ui-dump and tap/hold via adb input swipe
+  capture [-Frames 180] [-OutFile <path>]
+                                 Capture deterministic GSCAP2 DMA stream from live gameplay and pull to PC
+  replay-bench [-CapFile <path>] [-Loops 3] [-Warmup 1] [-Scale 2] [-NoPresent] [-PresentMode immediate] [-OutFile <path>]
+                                 Push/replay a static GSCAP2 capture deterministically with exact fidelity verification
   pad "<pad_cmd>"                Inject DualShock 2 pad command (e.g. "press start 150", "stick left 0.5 0 400")
   screenshot [-OutFile <path>]   Capture verified PNG screenshot via adb exec-out screencap
   logcat [-Lines 120]            Non-blocking logcat dump filtered for AC5Recomp/AC5Agent/SDL/vulkan
@@ -98,13 +102,15 @@ function Resolve-AdbDevice {
 
     if ($target) {
         $st = Invoke-AdbRaw @("-s", $target, "get-state")
-        if ($st.ExitCode -eq 0 -and $st.Text -eq "device") {
+        $stState = ($st.Lines | Where-Object { $_ -and $_ -notmatch "^\*" } | Select-Object -Last 1)
+        if ($st.ExitCode -eq 0 -and $stState -and $stState.Trim() -eq "device") {
             return $target
         }
         if ($target -match ":\d+$") {
             $null = Invoke-AdbRaw @("connect", $target)
             $st2 = Invoke-AdbRaw @("-s", $target, "get-state")
-            if ($st2.ExitCode -eq 0 -and $st2.Text -eq "device") {
+            $st2State = ($st2.Lines | Where-Object { $_ -and $_ -notmatch "^\*" } | Select-Object -Last 1)
+            if ($st2.ExitCode -eq 0 -and $st2State -and $st2State.Trim() -eq "device") {
                 return $target
             }
         }
@@ -131,7 +137,8 @@ function Resolve-AdbDevice {
             $ep = $Matches[1]
             $null = Invoke-AdbRaw @("connect", $ep)
             $st = Invoke-AdbRaw @("-s", $ep, "get-state")
-            if ($st.ExitCode -eq 0 -and $st.Text -eq "device") {
+            $stState = ($st.Lines | Where-Object { $_ -and $_ -notmatch "^\*" } | Select-Object -Last 1)
+            if ($st.ExitCode -eq 0 -and $stState -and $stState.Trim() -eq "device") {
                 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $LastDevFile) | Out-Null
                 [System.IO.File]::WriteAllText($LastDevFile, $ep, [System.Text.UTF8Encoding]::new($false))
                 return $ep
@@ -144,7 +151,8 @@ function Resolve-AdbDevice {
         if ($cached -match ":\d+$") {
             $null = Invoke-AdbRaw @("connect", $cached)
             $st = Invoke-AdbRaw @("-s", $cached, "get-state")
-            if ($st.ExitCode -eq 0 -and $st.Text -eq "device") {
+            $stState = ($st.Lines | Where-Object { $_ -and $_ -notmatch "^\*" } | Select-Object -Last 1)
+            if ($st.ExitCode -eq 0 -and $stState -and $stState.Trim() -eq "device") {
                 return $cached
             }
         }
@@ -340,40 +348,6 @@ switch ($Action) {
         if (-not $rsp.ok) { exit 1 }
     }
 
-    "ui-dump" {
-        $rsp = Invoke-AgentBroadcast -Dev $dev -CmdText "ui dump"
-        if (-not $rsp.ok) {
-            Write-Output ($rsp | ConvertTo-Json -Depth 5)
-            exit 1
-        }
-        New-Item -ItemType Directory -Force -Path (Join-Path $RepoRoot "out") | Out-Null
-        $localJson = Join-Path $RepoRoot "out/agent_state.json"
-        $null = Invoke-AdbRaw @("-s", $dev, "pull", "$RemoteDir/agent_state.json", $localJson)
-        Write-Output ($rsp | ConvertTo-Json -Depth 6)
-    }
-
-    "tap-control" {
-        $key = if ($Control) { $Control } else { $Arg1 }
-        if (-not $key) { throw "Provide -Control <KEY> (e.g. MENU, START, R1, LSTICK)." }
-        $dump = Invoke-AgentBroadcast -Dev $dev -CmdText "ui dump"
-        if (-not $dump.ok) { throw "ui dump failed: $($dump.error)" }
-        $ctrl = $dump.controls | Where-Object { $_.key -ieq $key } | Select-Object -First 1
-        if (-not $ctrl) { throw "Control '$key' not found in ui dump." }
-        if (-not $ctrl.visible) { throw "Control '$key' is currently hidden." }
-        $x = [int][Math]::Round($ctrl.cx)
-        $y = [int][Math]::Round($ctrl.cy)
-        $dur = [Math]::Max(40, $DurationMs)
-        $res = Invoke-AdbRaw @("-s", $dev, "shell", "input", "swipe", "$x", "$y", "$x", "$y", "$dur")
-        if ($res.ExitCode -ne 0) { throw "adb input swipe failed: $($res.Text)" }
-        Write-Output ([PSCustomObject]@{
-            ok          = $true
-            control     = $ctrl.key
-            x           = $x
-            y           = $y
-            duration_ms = $dur
-        } | ConvertTo-Json -Compress)
-    }
-
     "screenshot" {
         $targetPath = if ($OutFile) { $OutFile } elseif ($Arg1) { $Arg1 } else { Join-Path $RepoRoot "out/screen.png" }
         $bytes = Save-VerifiedScreenshot -Dev $dev -Path $targetPath
@@ -383,66 +357,6 @@ switch ($Action) {
     "logcat" {
         $res = Invoke-AdbRaw @("-s", $dev, "logcat", "-d", "-t", "$Lines", "-s", "AC5Recomp:*", "AC5Agent:*", "SDL:*", "DEBUG:*", "vulkan:*")
         Write-Output $res.Text
-    }
-
-    "audit-ui" {
-        $profiles = @(
-            @{ name = "native";       cmd = "viewport reset" },
-            @{ name = "phone_20_9";   cmd = "viewport 2400 1080 3.0" },
-            @{ name = "phone_16_9";   cmd = "viewport 1920 1080 3.0" },
-            @{ name = "foldable_4_3"; cmd = "viewport 2208 1840 2.75" }
-        )
-        $modes = @("game", "settings", "touch_editor")
-        $results = @()
-        $allPassed = $true
-
-        if ($CaptureScreenshots) {
-            New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-        }
-
-        try {
-            foreach ($prof in $profiles) {
-                $vpRsp = Invoke-AgentBroadcast -Dev $dev -CmdText $prof.cmd
-                if (-not $vpRsp.ok) {
-                    $allPassed = $false
-                    $results += [PSCustomObject]@{ profile = $prof.name; ok = $false; error = $vpRsp.error }
-                    continue
-                }
-                foreach ($m in $modes) {
-                    $mRsp = Invoke-AgentBroadcast -Dev $dev -CmdText "ui mode $m"
-                    $dump = Invoke-AgentBroadcast -Dev $dev -CmdText "ui dump"
-                    $ok = ($mRsp.ok -and $dump.ok -and $dump.validation.valid)
-                    if (-not $ok) { $allPassed = $false }
-                    $shotPath = $null
-                    if ($CaptureScreenshots) {
-                        $shotPath = Join-Path $OutDir "$($prof.name)_$m.png"
-                        $null = Save-VerifiedScreenshot -Dev $dev -Path $shotPath
-                    }
-                    $results += [PSCustomObject]@{
-                        profile             = $prof.name
-                        mode                = $m
-                        breakpoint          = $dump.viewport.breakpoint
-                        dp                  = "$($dump.viewport.dp_w)x$($dump.viewport.dp_h)"
-                        valid               = $dump.validation.valid
-                        overlap_count       = $dump.validation.overlap_count
-                        out_of_bounds_count = $dump.validation.out_of_bounds_count
-                        overlaps            = $dump.validation.overlaps
-                        oob                 = $dump.validation.oob
-                        screenshot          = $shotPath
-                    }
-                }
-            }
-        } finally {
-            $null = Invoke-AgentBroadcast -Dev $dev -CmdText "viewport reset"
-            $null = Invoke-AgentBroadcast -Dev $dev -CmdText "ui mode game"
-        }
-
-        Write-Output ([PSCustomObject]@{
-            ok     = $allPassed
-            device = $dev
-            checks = $results
-        } | ConvertTo-Json -Depth 6)
-        if (-not $allPassed) { exit 1 }
     }
 
     "bench" {
@@ -471,5 +385,169 @@ switch ($Action) {
         }
         Write-Output ($stopRsp | ConvertTo-Json -Depth 8)
         if (-not $stopRsp.ok) { exit 1 }
+    }
+
+    "capture" {
+        $fCount = [Math]::Max(1, [Math]::Min(1800, $Frames))
+        $localOut = if ($OutFile) { $OutFile } elseif ($Arg1) { $Arg1 } else { Join-Path $RepoRoot "out/bench_stage1.gscap" }
+        $remoteName = Split-Path -Leaf $localOut
+        if (-not $remoteName -or $remoteName -notmatch '\.gscap$') {
+            $remoteName = "bench_stage1.gscap"
+        }
+        $remotePath = "$RemoteDir/$remoteName"
+        Write-Host "Starting deterministic GSCAP2 DMA capture on $dev ($fCount fields -> $remoteName)..."
+        $sRsp = Invoke-AgentBroadcast -Dev $dev -CmdText "cap start $fCount $remoteName"
+        if (-not $sRsp.ok) {
+            Write-Output ($sRsp | ConvertTo-Json -Depth 5)
+            exit 1
+        }
+        $done = $null
+        for ($i = 0; $i -lt 90; $i++) {
+            Start-Sleep -Seconds 1
+            $st = Invoke-AgentBroadcast -Dev $dev -CmdText "cap status"
+            if (-not $st.ok) {
+                Write-Warning "cap status error: $($st.error)"
+                continue
+            }
+            $mb = [Math]::Round(($st.bytes / 1048576.0), 2)
+            Write-Host "  [$($i + 1)s] fields=$($st.fields_done)/$($st.fields_target) bytes=${mb}MB active=$($st.active) pending=$($st.pending) finished=$($st.finished) gfxq=$($st.gfxq_on)"
+            if ($st.finished -and -not $st.active) {
+                $done = $st
+                break
+            }
+        }
+        if (-not $done) {
+            throw "Capture timed out waiting to finish on $dev."
+        }
+        $outDir = Split-Path -Parent $localOut
+        if ($outDir) { New-Item -ItemType Directory -Force -Path $outDir | Out-Null }
+        Write-Host "Pulling $remotePath -> $localOut..."
+        $pull = Invoke-AdbRaw @("-s", $dev, "pull", $remotePath, $localOut)
+        if ($pull.ExitCode -ne 0 -or -not (Test-Path $localOut)) {
+            throw "Failed pulling capture from ${remotePath}: $($pull.Text)"
+        }
+        $sz = (Get-Item $localOut).Length
+        if ($sz -lt 4096) {
+            throw "Pulled capture $localOut is unexpectedly small ($sz bytes)."
+        }
+        $mbFinal = [Math]::Round(($sz / 1048576.0), 2)
+        Write-Output ([PSCustomObject]@{
+            ok        = $true
+            device    = $dev
+            path      = $localOut
+            bytes     = $sz
+            size_mb   = $mbFinal
+            fields    = $done.fields_done
+            truncated = $done.truncated
+        } | ConvertTo-Json -Compress)
+    }
+
+    "replay-bench" {
+        $localCap = if ($CapFile) { $CapFile } elseif ($Arg1) { $Arg1 } else { Join-Path $RepoRoot "out/bench_stage1.gscap" }
+        if (-not (Test-Path $localCap)) {
+            throw "Capture file not found: $localCap"
+        }
+        $localCapInfo = Get-Item $localCap
+        $capName = Split-Path -Leaf $localCap
+        $remoteCap = "$RemoteDir/$capName"
+        $remoteRes = "$RemoteDir/replay_bench_result.json"
+        $safeDev = ($dev -replace '[^A-Za-z0-9_-]', '_')
+        $localOut = if ($OutFile) { $OutFile } else { Join-Path $RepoRoot "out/replay_bench_${safeDev}.json" }
+
+        $remoteSzRes = Invoke-AdbRaw @("-s", $dev, "shell", "stat -c %s '$remoteCap' 2>/dev/null || echo -1")
+        $remoteSzStr = ($remoteSzRes.Lines | Where-Object { $_ -and $_ -notmatch "^\*" } | Select-Object -Last 1)
+        $remoteSz = -1L
+        if ($remoteSzStr -and [long]::TryParse($remoteSzStr.Trim(), [ref]$remoteSz) -and $remoteSz -eq $localCapInfo.Length) {
+            Write-Host "Remote capture already up-to-date on $dev ($remoteCap, $remoteSz bytes)."
+        } else {
+            Write-Host "Pushing $localCap ($($localCapInfo.Length) bytes) -> $dev`:$remoteCap..."
+            $null = Invoke-AdbRaw @("-s", $dev, "shell", "mkdir -p '$RemoteDir'")
+            $push = Invoke-AdbRaw @("-s", $dev, "push", $localCap, $remoteCap)
+            if ($push.ExitCode -ne 0) {
+                throw "Failed pushing capture to ${dev}: $($push.Text)"
+            }
+        }
+
+        $null = Invoke-AdbRaw @("-s", $dev, "shell", "rm -f '$remoteRes'")
+        $null = Invoke-AdbRaw @("-s", $dev, "shell", "input keyevent KEYCODE_WAKEUP")
+        $null = Invoke-AdbRaw @("-s", $dev, "shell", "am force-stop $Pkg")
+
+        $npVal = if ($NoPresent) { "1" } else { "0" }
+        $startArgs = @(
+            "-s", $dev, "shell", "am", "start", "-n", $Activity,
+            "--es", "PS2_REPLAY_BENCH", $remoteCap,
+            "--es", "PS2_REPLAY_WARMUP", "$Warmup",
+            "--es", "PS2_REPLAY_LOOPS", "$Loops",
+            "--es", "PS2_UPSCALE", "$Scale",
+            "--es", "PS2_REPLAY_NOPRESENT", $npVal,
+            "--es", "PS2_PRESENT_MODE", $PresentMode,
+            "--es", "PS2_REPLAY_OUT", $remoteRes
+        )
+        if ($PSBoundParameters.ContainsKey("Frames")) {
+            $startArgs += @("--es", "PS2_REPLAY_FIELDS", "$Frames")
+        }
+
+        Write-Host "Launching deterministic replay-bench on $dev (warmup=$Warmup loops=$Loops scale=${Scale}x nopresent=$npVal present=$PresentMode)..."
+        $stRes = Invoke-AdbRaw $startArgs
+        if ($stRes.ExitCode -ne 0) {
+            throw "am start failed: $($stRes.Text)"
+        }
+
+        $gotJson = $false
+        $deadTicks = 0
+        for ($i = 0; $i -lt 180; $i++) {
+            Start-Sleep -Seconds 1
+            $chk = Invoke-AdbRaw @("-s", $dev, "shell", "test -f '$remoteRes' && echo READY || echo WAIT")
+            $chkState = ($chk.Lines | Where-Object { $_ -and $_ -notmatch "^\*" } | Select-Object -Last 1)
+            if ($chkState -and $chkState.Trim() -eq "READY") {
+                $gotJson = $true
+                break
+            }
+            $pidChk = Invoke-AdbRaw @("-s", $dev, "shell", "pidof $Pkg")
+            $pidVal = ($pidChk.Lines | Where-Object { $_ -and $_ -notmatch "^\*" } | Select-Object -Last 1)
+            if (-not $pidVal) {
+                $deadTicks++
+                if ($deadTicks -ge 3) {
+                    $tailLog = Invoke-AdbRaw @("-s", $dev, "logcat", "-d", "-t", "60", "-s", "AC5Recomp:*", "AC5Agent:*", "DEBUG:*", "vulkan:*")
+                    Write-Host $tailLog.Text
+                    throw "App exited before writing $remoteRes on $dev."
+                }
+            } else {
+                $deadTicks = 0
+            }
+        }
+        if (-not $gotJson) {
+            throw "Timed out waiting for $remoteRes on $dev."
+        }
+
+        $outDir = Split-Path -Parent $localOut
+        if ($outDir) { New-Item -ItemType Directory -Force -Path $outDir | Out-Null }
+        $pull = Invoke-AdbRaw @("-s", $dev, "pull", $remoteRes, $localOut)
+        if ($pull.ExitCode -ne 0 -or -not (Test-Path $localOut)) {
+            throw "Failed pulling result JSON: $($pull.Text)"
+        }
+        $data = Get-Content $localOut -Raw | ConvertFrom-Json
+        if (-not $data.ok) {
+            Write-Output ($data | ConvertTo-Json -Depth 6)
+            exit 1
+        }
+        $s = $data.summary
+        Write-Host ""
+        Write-Host "=== Replay Bench Report [$dev] ==="
+        Write-Host ("GPU: {0} | Scale: {1}x | Swap: {2}x{3} | Fidelity: exact_match={4} (mismatch={5})" -f $s.gpu, $s.rt_scale, $s.swap_w, $s.swap_h, $data.fidelity.exact_match, $data.fidelity.total_mismatch_fields)
+        Write-Host ("Capture: {0} ({1} fields, {2} MB, level={3})" -f $capName, $data.capture.fields, $data.capture.stream_mb, $data.capture.level)
+        Write-Host "Passes:"
+        foreach ($p in $data.passes) {
+            Write-Host ("  Pass {0}: fields={1} mismatch={2} gpu_samples={3} | gpu={4:N3}ms (scene={5:N3} up={6:N3}) rec={7:N3}ms wall={8:N3}ms/f | draws={9} mesh={10} rp={11} snap={12} rt_sw={13}" -f $p.pass, $p.fields, $p.mismatch_fields, $p.gpu_samples, $p.gpu_total_ms, $p.gpu_scene_ms, $p.gpu_upscale_ms, $p.host_record_ms, $p.wall_ms_per_field, $p.draws, $p.mesh_draws, $p.rp_begins, $p.snap_copies, $p.rt_switches)
+        }
+        Write-Host "Summary (mean +- stddev, CV%):"
+        Write-Host ("  gpu_scene_ms      : {0:N3} +- {1:N3} ms (CV {2:N2}%)" -f $s.gpu_scene_ms.mean, $s.gpu_scene_ms.stddev, $s.gpu_scene_ms.cv_pct)
+        Write-Host ("  gpu_upscale_ms    : {0:N3} +- {1:N3} ms (CV {2:N2}%)" -f $s.gpu_upscale_ms.mean, $s.gpu_upscale_ms.stddev, $s.gpu_upscale_ms.cv_pct)
+        Write-Host ("  gpu_total_ms      : {0:N3} +- {1:N3} ms (CV {2:N2}%)" -f $s.gpu_total_ms.mean, $s.gpu_total_ms.stddev, $s.gpu_total_ms.cv_pct)
+        Write-Host ("  host_record_ms    : {0:N3} +- {1:N3} ms (CV {2:N2}%)" -f $s.host_record_ms.mean, $s.host_record_ms.stddev, $s.host_record_ms.cv_pct)
+        Write-Host ("  wall_ms_per_field : {0:N3} +- {1:N3} ms (CV {2:N2}%)" -f $s.wall_ms_per_field.mean, $s.wall_ms_per_field.stddev, $s.wall_ms_per_field.cv_pct)
+        Write-Host ("  effective_fps     : {0:N2} | gpu_fps: {1:N2}" -f $s.effective_fps.mean, $s.gpu_fps.mean)
+        Write-Host ("Counters: draws/f={0:N1} mesh={1} rp={2} snap={3} date_snaps={4} rt_sw={5} colclips={6} tex={7} ({8:N2}MB) rss={9:N1}MB" -f $s.draws_per_frame, $s.mesh_draws, $s.rp_begins, $s.snap_copies, $s.date_snaps, $s.rt_switches, $s.colclips, $s.tex_count, $s.tex_mb, $s.rss_mb)
+        Write-Host "Saved JSON: $localOut"
     }
 }

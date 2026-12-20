@@ -69,14 +69,12 @@ Do not re-introduce monolithic UI code or device-specific hardcoded pixel layout
 
 ## 4. Mandatory Autonomous ADB & Verification Loop
 
-When modifying Android UI, Touch Overlay, Vulkan rendering, or runtime behavior:
+When modifying Android runtime, ARM64 JIT, or Vulkan rendering behavior:
 
-1. **Read the Project Skill First:** Load `.agents/skills/ac5-android-adb-workflow/SKILL.md` for full CLI flags, `AGENT_CMD` commands, and multi-aspect audit procedures.
-2. **JSON & Telemetry-Driven Verification (No Regular Screenshots):**
-   - Dear ImGui + Touch Overlay render inside Vulkan, so Android Accessibility (`uiautomator` / `android layout`) sees zero elements.
-   - Always inspect UI state, exact control coordinates, and overlaps via `.\scripts\ac5_adb.ps1 ui-dump` or `.\scripts\ac5_adb.ps1 audit-ui` (JSON-only).
-   - When optimizing CPU, memory, or Vulkan 3D rendering, measure A/B telemetry and memory via `.\scripts\ac5_adb.ps1 bench` (`AGENT_CMD perf start/snapshot/stop`).
-   - Do NOT capture menu/UI screenshots during regular verification workflows; use `.\scripts\ac5_adb.ps1 screenshot` + `read_file` ONLY when explicitly requested by the user or when diagnosing a specific visual rendering bug.
-3. **Simulated Viewport Cleanup:** Any command or script that switches `viewport <w> <h> [dpi]` MUST restore `viewport reset` and `ui mode game` inside a `finally` block.
-4. **Non-Blocking Logcat:** Never run bare blocking `adb logcat`. Always pass `-d -t <N>` (or `.\scripts\ac5_adb.ps1 logcat`).
-5. **No Unverified Claims:** Never report an APK build, ADB action, or runtime/UI change as working unless you executed it after your final edit and directly observed the passing build, ADB, or JSON telemetry output.
+1. **Read the Project Skill First:** Load `.agents/skills/ac5-android-adb-workflow/SKILL.md` for CLI flags, `AGENT_CMD` commands, and benchmark/crash triage procedures.
+2. **Telemetry-Driven Verification (No Routine UI Audits or Screenshots):**
+   - Verify runtime health via `.\scripts\ac5_adb.ps1 status` and `.\scripts\ac5_adb.ps1 logcat`.
+   - Measure CPU, memory, and Vulkan 3D rendering A/B telemetry via `.\scripts\ac5_adb.ps1 bench` (`AGENT_CMD perf start/snapshot/stop`).
+   - Do NOT capture menu/UI screenshots or open UI settings menus during regular verification workflows; use `.\scripts\ac5_adb.ps1 screenshot` + `read_file` ONLY when explicitly requested by the user or when diagnosing a specific visual rendering bug.
+3. **Non-Blocking Logcat:** Never run bare blocking `adb logcat`. Always pass `-d -t <N>` (or `.\scripts\ac5_adb.ps1 logcat`).
+4. **No Unverified Claims:** Never report an APK build, ADB action, or runtime change as working unless you executed it after your final edit and directly observed the passing build, ADB, or JSON telemetry output.

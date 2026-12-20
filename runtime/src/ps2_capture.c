@@ -153,6 +153,8 @@ static char  g_reqpath[512];
 static int   g_reqframes, g_reqlevel;
 static volatile int g_req_pending;
 static volatile int g_stop_req;
+static volatile int g_cap_finished;
+static volatile int g_cap_target_frames;
 
 static u64   g_nrec;
 static u64   g_frame_nrec;
@@ -418,6 +420,25 @@ static void cap_index_push(u32 field) {
 
 int ps2_cap_active(void) { return g_cap_recording; }
 
+void ps2_cap_request_stop(void) {
+    if (__atomic_load_n(&g_cap_recording, __ATOMIC_RELAXED))
+        __atomic_store_n(&g_stop_req, 1, __ATOMIC_RELEASE);
+}
+
+void ps2_cap_get_status(ps2_cap_status_t *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    out->active = __atomic_load_n(&g_cap_recording, __ATOMIC_ACQUIRE);
+    out->pending = __atomic_load_n(&g_req_pending, __ATOMIC_ACQUIRE);
+    out->finished = __atomic_load_n(&g_cap_finished, __ATOMIC_ACQUIRE);
+    out->truncated = g_truncated;
+    out->fields_done = g_frames_done;
+    out->fields_target = g_cap_target_frames;
+    out->bytes_written = g_bytes_written;
+    snprintf(out->path, sizeof(out->path), "%s",
+             out->pending ? g_reqpath : g_path);
+}
+
 void ps2_cap_configure(const char *path, int frames, int level) {
     if (path && *path) snprintf(g_cfg_path, sizeof g_cfg_path, "%s", path);
     if (frames >= 0) g_cfg_frames = frames;
@@ -499,6 +520,7 @@ void ps2_cap_stop(const char *why) {
         g_buf = NULL;
     }
     g_stopping = 0;
+    __atomic_store_n(&g_cap_finished, 1, __ATOMIC_RELEASE);
 }
 
 void ps2_cap_report(void) {
@@ -554,8 +576,10 @@ void ps2_cap_request_ex(const char *path, int frames, int level) {
     if (frames < 0) frames = 0;
     g_reqframes = frames;
     g_reqlevel = level;
+    g_cap_target_frames = frames;
+    __atomic_store_n(&g_cap_finished, 0, __ATOMIC_RELEASE);
     snprintf(g_reqpath, sizeof g_reqpath, "%s", path);
-    g_req_pending = 1;
+    __atomic_store_n(&g_req_pending, 1, __ATOMIC_RELEASE);
 }
 
 void ps2_cap_request(const char *path, int frames) {
@@ -657,10 +681,17 @@ void ps2_cap_maybe_start(void) {
     g_cf = fopen(g_path, "wb");
     if (!g_cf) { ps2_log("cap: cannot open %s", g_path); return; }
 
+#ifdef __ANDROID__
+    ps2_cap_dict_config((u32)cap_env_int("PS2_CAP_DICT_SLOTS", 0),
+                        (u32)cap_env_int("PS2_CAP_DICT_MIN", 0),
+                        (u32)cap_env_int("PS2_CAP_DICT_MAX", 0),
+                        (u64)cap_env_int("PS2_CAP_DICT_MB", 64) << 20);
+#else
     ps2_cap_dict_config((u32)cap_env_int("PS2_CAP_DICT_SLOTS", 0),
                         (u32)cap_env_int("PS2_CAP_DICT_MIN", 0),
                         (u32)cap_env_int("PS2_CAP_DICT_MAX", 0),
                         (u64)cap_env_int("PS2_CAP_DICT_MB", 256) << 20);
+#endif
     g_max_bytes = (u64)cap_env_int("PS2_CAP_MAX_MB", 16384) << 20;
 
     vram = ps2_gs_vram_ptr(&vram_size);
@@ -739,6 +770,8 @@ void ps2_cap_maybe_start(void) {
     g_first_field = gst.frame_count;
     g_wall0 = ps2_wall_seconds();
     g_frames_left = frames > 0 ? frames : -1;
+    g_cap_target_frames = frames > 0 ? frames : 0;
+    __atomic_store_n(&g_cap_finished, 0, __ATOMIC_RELEASE);
     {
         u64 prims, pixels, regs, trx, tpix;
         ps2_gs_stats(&prims, &pixels, &regs);

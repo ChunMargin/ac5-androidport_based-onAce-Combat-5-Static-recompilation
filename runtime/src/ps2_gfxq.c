@@ -20,6 +20,7 @@ int  ps2_gs_present_now(void);
 void ps2_request_exit(void);
 
 int ps2_gfxq_on;
+static int g_gfxq_want_sync;
 
 enum {
     GQ_WRAP = 0,
@@ -332,6 +333,7 @@ void ps2_gfxq_forbid(const char *why) { if (!q_forbidden) q_forbidden = why; }
 void ps2_gfxq_init(void) {
     const char *e = getenv("PS2_ASYNC_GFX");
     size_t mb;
+    __atomic_store_n(&g_gfxq_want_sync, 0, __ATOMIC_RELAXED);
     if (e && *e == '0') {
         ps2_log("gfxq: PS2_ASYNC_GFX=0 -- the graphics machine runs on the EE "
                 "thread, as it did before.");
@@ -401,6 +403,11 @@ void ps2_gfxq_shutdown(void) {
 }
 
 int ps2_gfxq_blocks_capture(void) { return ps2_gfxq_on; }
+
+void ps2_gfxq_request_sync_for_capture(void) {
+    if (ps2_gfxq_on)
+        __atomic_store_n(&g_gfxq_want_sync, 1, __ATOMIC_RELEASE);
+}
 
 void ps2_gfxq_report(void) {
     if (!st_records) return;
@@ -482,6 +489,10 @@ void ps2_gfxq_gs_priv(u32 addr, u64 val) {
 }
 
 int ps2_gfxq_field(void) {
+    if (ps2_gfxq_on && __atomic_load_n(&g_gfxq_want_sync, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&g_gfxq_want_sync, 0, __ATOMIC_RELAXED);
+        ps2_gfxq_shutdown();
+    }
     if (!ps2_gfxq_on) {
         u64 start = ps2_speed_enabled() ? gq_now_ns() : 0;
         int result = ps2_gs_present_now();
