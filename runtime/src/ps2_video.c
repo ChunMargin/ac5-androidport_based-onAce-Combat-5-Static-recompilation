@@ -195,6 +195,123 @@ static struct {
 static char gpu_device_name[128] = "unknown";
 static int g_vk_perf_active;
 static int vk_bench_mode;
+
+#define PROF_MAX_SPANS 256u
+enum {
+    PK_RT_PASS = 0,
+    PK_SNAP_SELF = 1,
+    PK_SNAP_DATE = 2,
+    PK_COLCLIP_BEGIN = 3,
+    PK_COLCLIP_RESOLVE = 4,
+    PK_NATIVE_SUN = 5,
+    PK_COUNT = 6
+};
+typedef struct {
+    int kind;
+    u32 rt, zrt, tex_rt;
+    s32 area_w, area_h;
+    int col_load, dep_store;
+    u32 draws, mesh_draws, mesh_mat_draws, nd_draws, blend_draws, verts;
+    u32 pipe_binds, set_binds, pc_full, pc_delta, sc_sets;
+    u32 first_em;
+    u32 q_begin, q_end;
+    double gpu_ms;
+} prof_span_t;
+static VkQueryPool prof_qpool;
+static int prof_enabled_env;
+static int prof_capturing, prof_pending, prof_done;
+static u64 prof_target_frame = 240ull;
+static u64 prof_captured_frame;
+static u32 prof_nspans;
+static s32 prof_cur_span = -1;
+static prof_span_t prof_spans[PROF_MAX_SPANS];
+static struct {
+    u32 mesh_mat, mesh_gsfrag, gs_2d, gs_other;
+    u32 nd_on, nd_off, blend_on, blend_off;
+    u32 date_draws, tex_self_draws;
+    u32 pipe_binds, set_binds, pc_full, pc_delta, sc_sets;
+} prof_fstats;
+
+#define PROF_MAX_DRECS 8192u
+typedef struct {
+    u16 span_idx, topo, native, mcull, tex, tex_rt;
+    u32 count, frag_flags, blend, depth, wrap;
+    u16 tex_w, tex_h, img_w, img_h;
+    float px_area;
+} prof_draw_rec_t;
+static prof_draw_rec_t prof_drec[PROF_MAX_DRECS];
+static u32 prof_ndrec;
+
+static void prof_end_active_rp(VkCommandBuffer cmd) {
+    if (!prof_capturing || prof_cur_span < 0) return;
+    prof_span_t *s = &prof_spans[prof_cur_span];
+    if (s->q_end == ~0u) {
+        s->q_end = (u32)prof_cur_span * 2u + 1u;
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, prof_qpool, s->q_end);
+    }
+    prof_cur_span = -1;
+}
+
+static void prof_begin_rp(VkCommandBuffer cmd, int kind, u32 rt, u32 zrt,
+                          s32 w, s32 h, int col_load, int dep_store) {
+    if (!prof_capturing || prof_nspans >= PROF_MAX_SPANS) return;
+    u32 idx = prof_nspans++;
+    prof_span_t *s = &prof_spans[idx];
+    memset(s, 0, sizeof(*s));
+    s->kind = kind;
+    s->rt = rt;
+    s->zrt = zrt;
+    s->area_w = w;
+    s->area_h = h;
+    s->col_load = col_load;
+    s->dep_store = dep_store;
+    s->q_begin = idx * 2u;
+    s->q_end = ~0u;
+    vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, prof_qpool, s->q_begin);
+    prof_cur_span = (s32)idx;
+}
+
+static s32 prof_instant_begin(VkCommandBuffer cmd, int kind, u32 rt, s32 w, s32 h) {
+    if (!prof_capturing || prof_nspans >= PROF_MAX_SPANS) return -1;
+    u32 idx = prof_nspans++;
+    prof_span_t *s = &prof_spans[idx];
+    memset(s, 0, sizeof(*s));
+    s->kind = kind;
+    s->rt = rt;
+    s->area_w = w;
+    s->area_h = h;
+    s->q_begin = idx * 2u;
+    s->q_end = ~0u;
+    vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, prof_qpool, s->q_begin);
+    return (s32)idx;
+}
+
+static void prof_instant_end(VkCommandBuffer cmd, s32 idx) {
+    if (!prof_capturing || idx < 0 || (u32)idx >= prof_nspans) return;
+    prof_span_t *s = &prof_spans[idx];
+    if (s->q_end == ~0u) {
+        s->q_end = (u32)idx * 2u + 1u;
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, prof_qpool, s->q_end);
+    }
+}
+
+static const char *prof_kind_name(int k) {
+    switch (k) {
+    case PK_RT_PASS:         return "RT_PASS";
+    case PK_SNAP_SELF:       return "SNAP_SELF";
+    case PK_SNAP_DATE:       return "SNAP_DATE";
+    case PK_COLCLIP_BEGIN:   return "COLCLIP_BEG";
+    case PK_COLCLIP_RESOLVE: return "COLCLIP_RES";
+    case PK_NATIVE_SUN:      return "NATIVE_SUN";
+    default:                 return "OTHER";
+    }
+}
+
+static int prof_cmp_span_idx(const void *a, const void *b) {
+    u32 ia = *(const u32 *)a, ib = *(const u32 *)b;
+    double da = prof_spans[ia].gpu_ms, db = prof_spans[ib].gpu_ms;
+    return (da < db) - (da > db);
+}
 #define VK_PERF_SAMPLES 1024
 static struct {
     u64 start_ns;
@@ -818,12 +935,16 @@ static VkShaderModule load_spv(const char *path) {
     return m;
 }
 
-static VkBlendFactor factor_of_c(u32 c, int inverse) {
+static VkBlendFactor factor_of_c_ex(u32 c, int inverse, int use_rgb) {
     switch (c) {
     case 0:
-        if (dual_src_blend_ok)
+        if (dual_src_blend_ok) {
+            if (use_rgb)
+                return inverse ? VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR
+                               : VK_BLEND_FACTOR_SRC1_COLOR;
             return inverse ? VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA
                            : VK_BLEND_FACTOR_SRC1_ALPHA;
+        }
         return inverse ? VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA
                        : VK_BLEND_FACTOR_SRC_ALPHA;
     case 1: return inverse ? VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA
@@ -833,11 +954,15 @@ static VkBlendFactor factor_of_c(u32 c, int inverse) {
     }
 }
 
-static void translate_blend(u32 a, u32 b, u32 c, u32 d,
-                            VkBlendFactor *src, VkBlendFactor *dst,
-                            VkBlendOp *op) {
-    VkBlendFactor f = factor_of_c(c, 0);
-    VkBlendFactor nf = factor_of_c(c, 1);
+static VkBlendFactor factor_of_c(u32 c, int inverse) {
+    return factor_of_c_ex(c, inverse, 0);
+}
+
+static void translate_blend_ex(u32 a, u32 b, u32 c, u32 d, int use_rgb,
+                               VkBlendFactor *src, VkBlendFactor *dst,
+                               VkBlendOp *op) {
+    VkBlendFactor f = factor_of_c_ex(c, 0, use_rgb);
+    VkBlendFactor nf = factor_of_c_ex(c, 1, use_rgb);
     *op = VK_BLEND_OP_ADD;
 
     if (a == b) {
@@ -914,6 +1039,12 @@ static void translate_blend(u32 a, u32 b, u32 c, u32 d,
     *src = VK_BLEND_FACTOR_ZERO; *dst = VK_BLEND_FACTOR_ONE;
 }
 
+static void translate_blend(u32 a, u32 b, u32 c, u32 d,
+                            VkBlendFactor *src, VkBlendFactor *dst,
+                            VkBlendOp *op) {
+    translate_blend_ex(a, b, c, d, 0, src, dst, op);
+}
+
 static int vk_no_ztest = -1, vk_no_fog = -1;
 
 static int vk_env_flag(const char *name, int *cache) {
@@ -943,7 +1074,8 @@ static inline u32 draw_no_discard(const vk_draw *d, u32 dkey) {
     return (!((dkey >> 10) & 1u)
             && !d->date
             && !((d->frag_flags >> 22) & 1u)
-            && (!((d->frag_flags >> 3) & 1u)
+            && (((d->frag_flags >> 30) & 1u)
+                || !((d->frag_flags >> 3) & 1u)
                 || (((d->frag_flags >> 4) & 7u) == 1u))) ? 1u : 0u;
 }
 static VkPipeline get_pipeline_ex(u32 topology, u32 blend, u32 depth, u32 mesh,
@@ -1066,7 +1198,25 @@ static VkPipeline get_pipeline_ex(u32 topology, u32 blend, u32 depth, u32 mesh,
     if ((depth >> 4) & 1)
         cba.colorWriteMask |= VK_COLOR_COMPONENT_A_BIT;
     cba.colorWriteMask &= ~((depth >> 5) & 15u);
-    if (blend & 0x100u) {
+    if (blend & 0x200u) {
+        cba.blendEnable = VK_TRUE;
+        if (blend & 0x100u) {
+            VkBlendFactor s, d;
+            VkBlendOp o;
+            translate_blend_ex(blend & 3u, (blend >> 2) & 3u,
+                               (blend >> 4) & 3u, (blend >> 6) & 3u, 1, &s, &d, &o);
+            cba.srcColorBlendFactor = s;
+            cba.dstColorBlendFactor = d;
+            cba.colorBlendOp = o;
+        } else {
+            cba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            cba.dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+            cba.colorBlendOp = VK_BLEND_OP_ADD;
+        }
+        cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
+        cba.alphaBlendOp = VK_BLEND_OP_ADD;
+    } else if (blend & 0x100u) {
         VkBlendFactor s, d;
         VkBlendOp o;
         translate_blend(blend & 3u, (blend >> 2) & 3u,
@@ -2108,6 +2258,17 @@ static int vk_init(void) {
         fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
         fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
         VKCHK(vkCreateFence(dev, &fi, NULL, &frames[i].fence));
+        if (gpu_timestamp_bits) {
+            const char *pe = getenv("PS2_REPLAY_PROFILE_PASSES");
+            if (pe && pe[0] == '1' && !prof_qpool) {
+                VkQueryPoolCreateInfo pqi = {0};
+                pqi.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+                pqi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+                pqi.queryCount = PROF_MAX_SPANS * 2u;
+                if (vkCreateQueryPool(dev, &pqi, NULL, &prof_qpool) == VK_SUCCESS)
+                    prof_enabled_env = 1;
+            }
+        }
 #ifdef __ANDROID__
         if (gpu_timestamp_bits) {
 #else
@@ -2792,6 +2953,10 @@ static void begin_rendering_ex(VkCommandBuffer cmd, vk_target *t, vk_target *zt,
     ri.colorAttachmentCount = 1;
     ri.pColorAttachments = &col;
     ri.pDepthAttachment = &dep;
+    prof_begin_rp(cmd, float_color ? PK_COLCLIP_RESOLVE : PK_RT_PASS,
+                  (u32)(t - rts), (u32)(zt - rts),
+                  (s32)ri.renderArea.extent.width, (s32)ri.renderArea.extent.height,
+                  (int)col.loadOp, (int)dep.storeOp);
     vkCmdBeginRendering(cmd, &ri);
     stat_rp_begins++;
     rendering_open = 1;
@@ -2845,7 +3010,7 @@ static VkDescriptorSet target_snapshot_ex(VkCommandBuffer cmd, vk_target *t,
         }
     }
 
-    if (rendering_open) { vkCmdEndRendering(cmd); rendering_open = 0; }
+    if (rendering_open) { vkCmdEndRendering(cmd); prof_end_active_rp(cmd); rendering_open = 0; }
     {
         VkImageMemoryBarrier2 pre[2];
         barrier_fill(&pre[0], t->color, VK_IMAGE_ASPECT_COLOR_BIT,
@@ -2872,8 +3037,14 @@ static VkDescriptorSet target_snapshot_ex(VkCommandBuffer cmd, vk_target *t,
     rgn.extent.depth = 1;
     stat_snap_copies++;
     if (alpha_only) stat_date_snaps++;
-    vkCmdCopyImage(cmd, t->color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                   t->snap, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rgn);
+    {
+        s32 p_idx = prof_instant_begin(cmd, alpha_only ? PK_SNAP_DATE : PK_SNAP_SELF,
+                                       (u32)(t - rts),
+                                       (s32)rgn.extent.width, (s32)rgn.extent.height);
+        vkCmdCopyImage(cmd, t->color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       t->snap, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rgn);
+        prof_instant_end(cmd, p_idx);
+    }
     {
         VkImageMemoryBarrier2 post[2];
         barrier_fill(&post[0], t->snap, VK_IMAGE_ASPECT_COLOR_BIT,
@@ -2913,7 +3084,7 @@ static void select_target(VkCommandBuffer cmd, vk_target *t, vk_target *zt,
     VkImageMemoryBarrier2 batch[RT_SLOTS * 2u + 2u];
     u32 nb = 0;
     int zundef;
-    if (rendering_open) { vkCmdEndRendering(cmd); rendering_open = 0; }
+    if (rendering_open) { vkCmdEndRendering(cmd); prof_end_active_rp(cmd); rendering_open = 0; }
     for (i = 0; i < RT_SLOTS; i++) {
         vk_target *o = &rts[i];
         if (!o->created) continue;
@@ -2987,7 +3158,7 @@ static int colclip_begin(VkCommandBuffer cmd, vk_target *t, vk_target *zt) {
         t->flayout = VK_IMAGE_LAYOUT_UNDEFINED;
     }
     if (!t->fset) return -1;
-    if (rendering_open) { vkCmdEndRendering(cmd); rendering_open = 0; }
+    if (rendering_open) { vkCmdEndRendering(cmd); prof_end_active_rp(cmd); rendering_open = 0; }
     memset(&b, 0, sizeof b);
     b.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     b.srcSubresource.layerCount = 1;
@@ -3025,9 +3196,13 @@ static int colclip_begin(VkCommandBuffer cmd, vk_target *t, vk_target *zt) {
         barrier_flush(cmd, pre, 2);
     }
     stat_colclips++;
-    vkCmdBlitImage(cmd, t->color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                   t->fimg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                   1, &b, VK_FILTER_NEAREST);
+    {
+        s32 p_idx = prof_instant_begin(cmd, PK_COLCLIP_BEGIN, (u32)(t - rts), (s32)iw, (s32)ih);
+        vkCmdBlitImage(cmd, t->color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       t->fimg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                       1, &b, VK_FILTER_NEAREST);
+        prof_instant_end(cmd, p_idx);
+    }
     {
         VkImageMemoryBarrier2 post[2];
         barrier_fill(&post[0], t->fimg, VK_IMAGE_ASPECT_COLOR_BIT,
@@ -3053,7 +3228,7 @@ static int colclip_begin(VkCommandBuffer cmd, vk_target *t, vk_target *zt) {
 static void colclip_resolve(VkCommandBuffer cmd, vk_target *t, vk_target *zt) {
     VkViewport vp;
     VkRect2D sc;
-    if (rendering_open) { vkCmdEndRendering(cmd); rendering_open = 0; }
+    if (rendering_open) { vkCmdEndRendering(cmd); prof_end_active_rp(cmd); rendering_open = 0; }
     barrier(cmd, t->fimg, VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -4024,6 +4199,18 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
     if (line_w > max_line_width) line_w = max_line_width;
     if (point_sz > max_point_size) point_sz = max_point_size;
 
+    prof_capturing = 0;
+    if (prof_enabled_env && prof_qpool && !prof_done && !prof_pending
+        && stat_frames >= prof_target_frame) {
+        prof_capturing = 1;
+        prof_captured_frame = stat_frames;
+        prof_nspans = 0;
+        prof_ndrec = 0;
+        prof_cur_span = -1;
+        memset(&prof_fstats, 0, sizeof(prof_fstats));
+        vkCmdResetQueryPool(cmd, prof_qpool, 0, PROF_MAX_SPANS * 2u);
+    }
+
     if (rep_nverts) {
         memcpy(fr->vptr, rep_verts, vbytes);
         if (rt_scale > 1u) snap_sprite_rows((ps2_vk_vertex *)fr->vptr);
@@ -4132,7 +4319,7 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
                 clip_open = 0;
             }
             native_pass(cmd, fr, d);
-            if (rendering_open) { vkCmdEndRendering(cmd); rendering_open = 0; }
+            if (rendering_open) { vkCmdEndRendering(cmd); prof_end_active_rp(cmd); rendering_open = 0; }
             cur_rt = -1;
             cur_zrt = -1;
             bound_pipe = VK_NULL_HANDLE;
@@ -4244,6 +4431,10 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
             if (!have_sc || memcmp(&sc, &bound_sc, sizeof sc)) {
                 vkCmdSetScissor(cmd, 0, 1, &sc);
                 bound_sc = sc;
+                if (prof_capturing) {
+                    prof_fstats.sc_sets++;
+                    if (prof_cur_span >= 0) prof_spans[prof_cur_span].sc_sets++;
+                }
             }
             bound_raw_sc[0] = d->scissor[0]; bound_raw_sc[1] = d->scissor[1];
             bound_raw_sc[2] = d->scissor[2]; bound_raw_sc[3] = d->scissor[3];
@@ -4263,6 +4454,10 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
                 line_w_set = 1;
             }
             bound_pipe = pipe;
+            if (prof_capturing) {
+                prof_fstats.pipe_binds++;
+                if (prof_cur_span >= 0) prof_spans[prof_cur_span].pipe_binds++;
+            }
         }
         {   VkDescriptorSet dset = set;
             if (d->date && d->rt < RT_SLOTS && rts[d->rt].created) {
@@ -4312,6 +4507,10 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
                     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                             gs_layout, 0, 2, sets, 0, NULL);
                     bound_sets[0] = sets[0]; bound_sets[1] = sets[1];
+                    if (prof_capturing) {
+                        prof_fstats.set_binds++;
+                        if (prof_cur_span >= 0) prof_spans[prof_cur_span].set_binds++;
+                    }
                 }
             }
         }
@@ -4347,16 +4546,28 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
                                0, sizeof(pc), &pc);
             bound_pc = pc;
             have_pc = 1;
+            if (prof_capturing) {
+                prof_fstats.pc_full++;
+                if (prof_cur_span >= 0) prof_spans[prof_cur_span].pc_full++;
+            }
         } else if (memcmp(&pc, &bound_pc, offsetof(gs_push, mesh_block)) != 0) {
             vkCmdPushConstants(cmd, gs_layout,
                                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                                0, sizeof(pc), &pc);
             bound_pc = pc;
+            if (prof_capturing) {
+                prof_fstats.pc_full++;
+                if (prof_cur_span >= 0) prof_spans[prof_cur_span].pc_full++;
+            }
         } else if (pc.mesh_block != bound_pc.mesh_block) {
             vkCmdPushConstants(cmd, gs_layout,
                                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                                (u32)offsetof(gs_push, mesh_block), sizeof(u32), &pc.mesh_block);
             bound_pc.mesh_block = pc.mesh_block;
+            if (prof_capturing) {
+                prof_fstats.pc_delta++;
+                if (prof_cur_span >= 0) prof_spans[prof_cur_span].pc_delta++;
+            }
         }
         if (trace_frame && stat_frames == trace_frame) {
             float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
@@ -4410,10 +4621,81 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
             vkCmdDraw(cmd, d->count, 1, d->first, 0);
         }
         stat_draws++;
+        if (prof_capturing) {
+            int is_mesh = (d->native == PS2_VK_NATIVE_MESH);
+            int is_mat = is_mesh && ((d->mcull & 2u) != 0u);
+            int is_nd = draw_no_discard(d, dkey) != 0u;
+            int is_bl = (d->blend & 0x100u) != 0u;
+            if (is_mat) prof_fstats.mesh_mat++;
+            else if (is_mesh) prof_fstats.mesh_gsfrag++;
+            else if (d->native == PS2_VK_NATIVE_2D) prof_fstats.gs_2d++;
+            else prof_fstats.gs_other++;
+            if (is_nd) prof_fstats.nd_on++; else prof_fstats.nd_off++;
+            if (is_bl) prof_fstats.blend_on++; else prof_fstats.blend_off++;
+            if (d->date) prof_fstats.date_draws++;
+            if (d->tex_self) prof_fstats.tex_self_draws++;
+            if (prof_cur_span >= 0) {
+                prof_span_t *ps = &prof_spans[prof_cur_span];
+                if (ps->draws == 0) ps->first_em = d->emitter;
+                ps->draws++;
+                if (is_mesh) ps->mesh_draws++;
+                if (is_mat) ps->mesh_mat_draws++;
+                if (is_nd) ps->nd_draws++;
+                if (is_bl) ps->blend_draws++;
+                ps->verts += d->count;
+                if (prof_ndrec < PROF_MAX_DRECS) {
+                    prof_draw_rec_t *dr = &prof_drec[prof_ndrec++];
+                    dr->span_idx = (u16)prof_cur_span;
+                    dr->topo = d->topology;
+                    dr->native = d->native;
+                    dr->mcull = d->mcull;
+                    dr->tex = d->tex;
+                    dr->tex_rt = d->tex_rt;
+                    dr->count = d->count;
+                    dr->frag_flags = d->frag_flags;
+                    dr->blend = d->blend;
+                    dr->depth = dkey;
+                    dr->wrap = d->wrap;
+                    dr->tex_w = (u16)(d->tex_w > 0.0f ? d->tex_w : 0.0f);
+                    dr->tex_h = (u16)(d->tex_h > 0.0f ? d->tex_h : 0.0f);
+                    if (d->tex_rt) {
+                        dr->img_w = (u16)rt_w;
+                        dr->img_h = (u16)rt_h;
+                    } else if (d->tex != 0xFFFF && d->tex < ntextures) {
+                        dr->img_w = (u16)textures[d->tex].w;
+                        dr->img_h = (u16)textures[d->tex].h;
+                    } else {
+                        dr->img_w = 0;
+                        dr->img_h = 0;
+                    }
+                    dr->px_area = 0.0f;
+                    if (!is_mesh && d->topology == PS2_VK_TRIANGLES && rep_verts
+                        && d->first + d->count <= rep_nverts) {
+                        double area = 0.0;
+                        for (u32 k = 0; k + 2u < d->count; k += 3u) {
+                            const ps2_vk_vertex *v0 = &rep_verts[d->first + k];
+                            const ps2_vk_vertex *v1 = &rep_verts[d->first + k + 1u];
+                            const ps2_vk_vertex *v2 = &rep_verts[d->first + k + 2u];
+                            double ax = (double)v1->x - (double)v0->x;
+                            double ay = (double)v1->y - (double)v0->y;
+                            double bx = (double)v2->x - (double)v0->x;
+                            double by = (double)v2->y - (double)v0->y;
+                            area += fabs(ax * by - ay * bx) * 0.5;
+                        }
+                        dr->px_area = (float)area;
+                    }
+                }
+            }
+        }
     }
 
     if (clip_open) colclip_resolve(cmd, &rts[cur_rt], &rts[cur_zrt]);
-    if (rendering_open) { vkCmdEndRendering(cmd); rendering_open = 0; }
+    if (rendering_open) { vkCmdEndRendering(cmd); prof_end_active_rp(cmd); rendering_open = 0; }
+    if (prof_capturing) {
+        prof_end_active_rp(cmd);
+        prof_capturing = 0;
+        prof_pending = 1;
+    }
     if (ov_on > 0 && present_rt == 0u) ov_promote();
     stat_verts += rep_nverts;
 }
@@ -4684,12 +4966,216 @@ void ps2_vk_set_bench_mode(int mode) {
     vk_bench_mode = mode;
 }
 
+static void prof_dump_report(void) {
+    if (!prof_pending || !prof_qpool || prof_nspans == 0) return;
+    u64 stamps[PROF_MAX_SPANS * 2u];
+    u32 nq = prof_nspans * 2u;
+    VkResult r = vkGetQueryPoolResults(dev, prof_qpool, 0, nq,
+                                       nq * sizeof(u64), stamps, sizeof(u64),
+                                       VK_QUERY_RESULT_64_BIT);
+    prof_pending = 0;
+    prof_done = 1;
+    if (r != VK_SUCCESS) {
+        ps2_log("AC5PassProf: vkGetQueryPoolResults failed (%d)", (int)r);
+        return;
+    }
+    u64 mask = gpu_timestamp_bits >= 64 ? ~(u64)0 : ((u64)1 << gpu_timestamp_bits) - 1;
+    double total_ms = 0.0;
+    u32 order[PROF_MAX_SPANS];
+    struct { u32 cnt; double ms; u32 draws, mesh; u64 px; } by_kind[PK_COUNT];
+    struct { u32 cnt; double ms; u32 draws, mesh; u64 px; } by_rt[16];
+    memset(by_kind, 0, sizeof(by_kind));
+    memset(by_rt, 0, sizeof(by_rt));
+    for (u32 i = 0; i < prof_nspans; i++) {
+        prof_span_t *s = &prof_spans[i];
+        order[i] = i;
+        if (s->q_end != ~0u) {
+            s->gpu_ms = ((stamps[s->q_end] - stamps[s->q_begin]) & mask)
+                      * gpu_timestamp_period / 1e6;
+        }
+        total_ms += s->gpu_ms;
+        if (s->kind >= 0 && s->kind < PK_COUNT) {
+            by_kind[s->kind].cnt++;
+            by_kind[s->kind].ms += s->gpu_ms;
+            by_kind[s->kind].draws += s->draws;
+            by_kind[s->kind].mesh += s->mesh_draws;
+            by_kind[s->kind].px += (u64)s->area_w * (u64)s->area_h;
+        }
+        if (s->kind == PK_RT_PASS && s->rt < 16u) {
+            by_rt[s->rt].cnt++;
+            by_rt[s->rt].ms += s->gpu_ms;
+            by_rt[s->rt].draws += s->draws;
+            by_rt[s->rt].mesh += s->mesh_draws;
+            by_rt[s->rt].px += (u64)s->area_w * (u64)s->area_h;
+        }
+    }
+    qsort(order, prof_nspans, sizeof(u32), prof_cmp_span_idx);
+
+    char tmp[1200], out[1200];
+    snprintf(tmp, sizeof(tmp), "%s/replay_pass_profile.txt.tmp", ps2_android_external_dir());
+    snprintf(out, sizeof(out), "%s/replay_pass_profile.txt", ps2_android_external_dir());
+    FILE *f = fopen(tmp, "w");
+    if (!f) {
+        ps2_log("AC5PassProf: failed opening %s", tmp);
+        return;
+    }
+    fprintf(f, "=== Per-Pass Vulkan GPU Timestamp Profile ===\n");
+    fprintf(f, "GPU: %s | rt_scale: %ux | rt: %ux%u | frame: %llu | spans: %u | sum_gpu_ms: %.3f\n\n",
+            gpu_device_name, rt_scale, rt_w, rt_h,
+            (unsigned long long)prof_captured_frame, prof_nspans, total_ms);
+    fprintf(f, "--- Category Summary ---\n");
+    for (int k = 0; k < PK_COUNT; k++) {
+        if (!by_kind[k].cnt) continue;
+        fprintf(f, "  %-12s cnt=%3u  ms=%6.3f (%5.1f%%)  draws=%4u  mesh=%4u  Mpx=%.2f\n",
+                prof_kind_name(k), by_kind[k].cnt, by_kind[k].ms,
+                total_ms > 0.0 ? (by_kind[k].ms * 100.0 / total_ms) : 0.0,
+                by_kind[k].draws, by_kind[k].mesh,
+                (double)by_kind[k].px / 1e6);
+    }
+    fprintf(f, "\n--- RT_PASS by Target Slot ---\n");
+    for (u32 rti = 0; rti < 16u; rti++) {
+        if (!by_rt[rti].cnt) continue;
+        fprintf(f, "  rt%-2u         cnt=%3u  ms=%6.3f (%5.1f%%)  draws=%4u  mesh=%4u  Mpx=%.2f\n",
+                rti, by_rt[rti].cnt, by_rt[rti].ms,
+                total_ms > 0.0 ? (by_rt[rti].ms * 100.0 / total_ms) : 0.0,
+                by_rt[rti].draws, by_rt[rti].mesh,
+                (double)by_rt[rti].px / 1e6);
+    }
+    fprintf(f, "\n--- Frame Draw & State Summary ---\n");
+    fprintf(f, "  mesh_mat=%u mesh_gsfrag=%u gs_2d=%u gs_other=%u\n",
+            prof_fstats.mesh_mat, prof_fstats.mesh_gsfrag, prof_fstats.gs_2d, prof_fstats.gs_other);
+    fprintf(f, "  no_discard(on/off)=%u/%u blend(on/off)=%u/%u date=%u tex_self=%u\n",
+            prof_fstats.nd_on, prof_fstats.nd_off,
+            prof_fstats.blend_on, prof_fstats.blend_off,
+            prof_fstats.date_draws, prof_fstats.tex_self_draws);
+    fprintf(f, "  pipe_binds=%u set_binds=%u pc_full=%u pc_delta=%u sc_sets=%u\n",
+            prof_fstats.pipe_binds, prof_fstats.set_binds,
+            prof_fstats.pc_full, prof_fstats.pc_delta, prof_fstats.sc_sets);
+
+    fprintf(f, "\n--- Top 20 Slowest Spans ---\n");
+    u32 top = prof_nspans < 20u ? prof_nspans : 20u;
+    for (u32 t = 0; t < top; t++) {
+        u32 idx = order[t];
+        const prof_span_t *s = &prof_spans[idx];
+        fprintf(f, "  #%03u %-11s rt=%u zrt=%u area=%4dx%-4d ld=%d st=%d | %6.3f ms (%5.1f%%) | draws=%4u mesh=%4u mat=%4u nd=%4u bl=%4u em=%u\n",
+                idx, prof_kind_name(s->kind), s->rt, s->zrt,
+                s->area_w, s->area_h, s->col_load, s->dep_store,
+                s->gpu_ms, total_ms > 0.0 ? (s->gpu_ms * 100.0 / total_ms) : 0.0,
+                s->draws, s->mesh_draws, s->mesh_mat_draws,
+                s->nd_draws, s->blend_draws, s->first_em);
+    }
+
+    for (u32 ti = 0; ti < 2u && ti < prof_nspans; ti++) {
+        u32 sidx = order[ti];
+        const prof_span_t *sp = &prof_spans[sidx];
+        struct {
+            u16 topo, native, mcull, is_rt, own;
+            u32 frag_flags, blend, depth, wrap;
+            u16 tw, th, iw, ih;
+            u32 draws, verts;
+            double guest_px;
+        } grp[64];
+        u32 ngrp = 0;
+        memset(grp, 0, sizeof(grp));
+        for (u32 d = 0; d < prof_ndrec; d++) {
+            const prof_draw_rec_t *dr = &prof_drec[d];
+            if (dr->span_idx != sidx) continue;
+            u16 is_rt = dr->tex_rt ? 1u : 0u;
+            u16 own = (dr->tex_w != dr->img_w || dr->tex_h != dr->img_h) ? 1u : 0u;
+            u32 gi = 0;
+            for (; gi < ngrp; gi++) {
+                if (grp[gi].topo == dr->topo && grp[gi].native == dr->native
+                    && grp[gi].mcull == dr->mcull && grp[gi].is_rt == is_rt
+                    && grp[gi].own == own && grp[gi].frag_flags == dr->frag_flags
+                    && grp[gi].blend == dr->blend && grp[gi].depth == dr->depth
+                    && grp[gi].wrap == dr->wrap)
+                    break;
+            }
+            if (gi == ngrp && ngrp < 64u) {
+                grp[ngrp].topo = dr->topo;
+                grp[ngrp].native = dr->native;
+                grp[ngrp].mcull = dr->mcull;
+                grp[ngrp].is_rt = is_rt;
+                grp[ngrp].own = own;
+                grp[ngrp].frag_flags = dr->frag_flags;
+                grp[ngrp].blend = dr->blend;
+                grp[ngrp].depth = dr->depth;
+                grp[ngrp].wrap = dr->wrap;
+                grp[ngrp].tw = dr->tex_w;
+                grp[ngrp].th = dr->tex_h;
+                grp[ngrp].iw = dr->img_w;
+                grp[ngrp].ih = dr->img_h;
+                ngrp++;
+            }
+            if (gi < 64u) {
+                grp[gi].draws++;
+                grp[gi].verts += dr->count;
+                grp[gi].guest_px += (double)dr->px_area;
+            }
+        }
+        /* simple sort descending by draws */
+        for (u32 a = 0; a < ngrp; a++) {
+            for (u32 b = a + 1u; b < ngrp; b++) {
+                if (grp[b].draws > grp[a].draws) {
+                    typeof(grp[0]) tmpg = grp[a];
+                    grp[a] = grp[b];
+                    grp[b] = tmpg;
+                }
+            }
+        }
+        fprintf(f, "\n--- Dissection of Span #%03u (%.3f ms, %u draws, %u groups) ---\n",
+                sidx, sp->gpu_ms, sp->draws, ngrp);
+        for (u32 gi = 0; gi < ngrp; gi++) {
+            u32 ff = grp[gi].frag_flags;
+            double gmpx = grp[gi].guest_px / 1e6;
+            double smpx = gmpx * (double)(rt_scale * rt_scale);
+            fprintf(f, "  g%02u draws=%4u verts=%6u gMpx=%6.3f sMpx=%6.3f | topo=%u nat=%u mc=%u rt=%u own=%u | "
+                    "tfx=%u fst=%u ate=%u atst=%u aref=%u keep=%u only=%u pt=%u fge=%u tcc=%u fba=%u date=%u | "
+                    "bl=%03X z=%03X wrap=%X tex=%ux%u img=%ux%u\n",
+                    gi, grp[gi].draws, grp[gi].verts, gmpx, smpx,
+                    grp[gi].topo, grp[gi].native, grp[gi].mcull, grp[gi].is_rt, grp[gi].own,
+                    ff & 3u, (ff >> 2) & 1u, (ff >> 3) & 1u, (ff >> 4) & 7u,
+                    (ff >> 8) & 0xFFu, (ff >> 18) & 1u, (ff >> 20) & 1u,
+                    (ff >> 19) & 1u, (ff >> 16) & 1u, (ff >> 17) & 1u,
+                    (ff >> 21) & 1u, (ff >> 22) & 1u,
+                    grp[gi].blend, grp[gi].depth, grp[gi].wrap,
+                    grp[gi].tw, grp[gi].th, grp[gi].iw, grp[gi].ih);
+        }
+        if (ti == 0u) {
+            fprintf(f, "\n--- First 24 Draws of Span #%03u ---\n", sidx);
+            u32 shown = 0;
+            for (u32 d = 0; d < prof_ndrec && shown < 24u; d++) {
+                const prof_draw_rec_t *dr = &prof_drec[d];
+                if (dr->span_idx != sidx) continue;
+                fprintf(f, "  d%02u tex=%4u cnt=%5u px=%8.1f ff=%08X bl=%03X z=%03X wrap=%X tex=%ux%u img=%ux%u\n",
+                        shown++, dr->tex, dr->count, dr->px_area,
+                        dr->frag_flags, dr->blend, dr->depth, dr->wrap,
+                        dr->tex_w, dr->tex_h, dr->img_w, dr->img_h);
+            }
+        }
+    }
+
+    fprintf(f, "\n--- Chronological Spans (all %u) ---\n", prof_nspans);
+    for (u32 i = 0; i < prof_nspans; i++) {
+        const prof_span_t *s = &prof_spans[i];
+        fprintf(f, "  #%03u %-11s rt=%u zrt=%u area=%4dx%-4d ld=%d st=%d | %6.3f ms | draws=%4u mesh=%4u mat=%4u nd=%4u bl=%4u em=%u\n",
+                i, prof_kind_name(s->kind), s->rt, s->zrt,
+                s->area_w, s->area_h, s->col_load, s->dep_store,
+                s->gpu_ms, s->draws, s->mesh_draws, s->mesh_mat_draws,
+                s->nd_draws, s->blend_draws, s->first_em);
+    }
+    fclose(f);
+    rename(tmp, out);
+    ps2_log("AC5PassProf: wrote %u spans (%.3f ms total) to %s", prof_nspans, total_ms, out);
+}
+
 void ps2_vk_flush_perf(void) {
     if (!vk_ready) return;
     pthread_mutex_lock(&gpu_lock);
     if (dev) vkDeviceWaitIdle(dev);
     for (u32 f = 0; f < FRAMES_IN_FLIGHT; f++)
         gpu_speed_collect(&frames[f]);
+    if (prof_pending) prof_dump_report();
     pthread_mutex_unlock(&gpu_lock);
 }
 
@@ -5722,6 +6208,8 @@ void ps2_vk_draw_mesh(const ps2_vk_state *st, const ps2_vk_mesh_block *b,
     ps2_vk_draw_mesh_topo(st, b, vbase, ifirst, n_indices, cull, PS2_VK_TRIANGLES);
 }
 
+static void af3_defer_flush(void);
+
 void ps2_vk_draw_mesh_topo(const ps2_vk_state *st, const ps2_vk_mesh_block *b,
                            u32 vbase, u32 ifirst, u32 n_indices, int cull,
                            int topology) {
@@ -5750,6 +6238,7 @@ void ps2_vk_draw_mesh_topo(const ps2_vk_state *st, const ps2_vk_mesh_block *b,
         }
     }
     PS2_PHASE_BEGIN(PS2_PH_VKDRAW);
+    af3_defer_flush();
     if (topology != PS2_VK_TRIANGLES) rec_mesh_pending.cull &= ~1u;
     rec_native_mark = PS2_VK_NATIVE_MESH;
     ps2_vk_draw_inner(topology, st, NULL, 0);
@@ -5771,7 +6260,71 @@ static int tex_point_for(const ps2_vk_state *st) {
 
 static void rec_one(int topology, const ps2_vk_state *st,
                     const ps2_vk_vertex *v, int n, u32 flags, u32 depth_key,
-                    int can_coalesce_mesh);
+                    int can_coalesce_mesh, u32 blend_extra);
+
+#define AF3_MAX_DRAWS 4096u
+#define AF3_MAX_VERTS 65536u
+typedef struct {
+    int topology;
+    ps2_vk_state st;
+    u32 flags;
+    u32 depth_key;
+    u32 vfirst;
+    u32 vcount;
+} af3_a_draw;
+static af3_a_draw af3_a_draws[AF3_MAX_DRAWS];
+static ps2_vk_vertex af3_a_verts[AF3_MAX_VERTS];
+static u32 af3_a_ndraws, af3_a_nverts;
+static u16 af3_a_rt;
+static int af3_flushing;
+
+static void af3_defer_flush(void) {
+    u32 i;
+    if (!af3_a_ndraws || af3_flushing) return;
+    af3_flushing = 1;
+    for (i = 0; i < af3_a_ndraws; i++) {
+        const af3_a_draw *ad = &af3_a_draws[i];
+        if (rec_nverts + ad->vcount > VK_MAX_VERTS
+            || rec_ndraws + 1u > VK_MAX_DRAWS) {
+            rec_overflow = 1;
+            break;
+        }
+        rec_one(ad->topology, &ad->st, &af3_a_verts[ad->vfirst],
+                (int)ad->vcount, ad->flags, ad->depth_key, 0, 0u);
+    }
+    af3_a_ndraws = 0;
+    af3_a_nverts = 0;
+    af3_flushing = 0;
+}
+
+static void af3_defer_push(int topology, const ps2_vk_state *st,
+                           const ps2_vk_vertex *v, int n,
+                           u32 flags, u32 depth_key) {
+    if (!v || n <= 0) return;
+    if ((u32)n > AF3_MAX_VERTS) {
+        ps2_vk_state ast = *st;
+        ast.abe = 0;
+        af3_defer_flush();
+        rec_one(topology, &ast, v, n, flags, depth_key, 0, 0u);
+        return;
+    }
+    if (af3_a_ndraws && (af3_a_rt != (u16)st->rt
+        || af3_a_ndraws >= AF3_MAX_DRAWS
+        || af3_a_nverts + (u32)n > AF3_MAX_VERTS)) {
+        af3_defer_flush();
+    }
+    if (!af3_a_ndraws) af3_a_rt = (u16)st->rt;
+    af3_a_draw *ad = &af3_a_draws[af3_a_ndraws++];
+    ad->topology = topology;
+    ad->st = *st;
+    ad->st.abe = 0;
+    ad->flags = flags;
+    ad->depth_key = depth_key;
+    ad->vfirst = af3_a_nverts;
+    ad->vcount = (u32)n;
+    memcpy(&af3_a_verts[af3_a_nverts], v, sizeof(*v) * (size_t)n);
+    af3_a_nverts += (u32)n;
+}
 
 void (*ps2_vk_before_record)(void);
 
@@ -5787,7 +6340,13 @@ static void ps2_vk_draw_inner(int topology, const ps2_vk_state *st,
     }
     split = !no_split && st->ate && st->atst != 0u && st->atst != 1u
             && st->afail != 0u;
-    int passes = split ? 2 : 1;
+    int emit_fail = 0;
+    int f_rgb = 1, f_a = 1, f_z = st->zwrite ? 1 : 0;
+    if (split) {
+        afail_mask(st->afail, &f_rgb, &f_a, &f_z);
+        emit_fail = (f_rgb || f_a || f_z);
+    }
+    int passes = emit_fail ? 2 : 1;
     if (!vk_ready) return;
     if (rec_nverts + (u32)(n * passes) > VK_MAX_VERTS
         || rec_ndraws + (u32)passes > VK_MAX_DRAWS) {
@@ -5826,13 +6385,22 @@ static void ps2_vk_draw_inner(int topology, const ps2_vk_state *st,
     }
     if (st->shuffle_rg) flags |= (st->shuffle_alpha & 7u) << 26;
     if (tex_point_for(st) == 2) flags |= 1u << 29;
-    {   static int lock = -1;
-        if (lock < 0) {
-            const char *e = getenv("PS2_LOCK_ALPHA");
-            lock = (e && *e && *e != '0') ? 1 : 0;
-        }
-        if (lock) write_a = 0;
+    static int lock = -1;
+    if (lock < 0) {
+        const char *e = getenv("PS2_LOCK_ALPHA");
+        lock = (e && *e && *e != '0') ? 1 : 0;
     }
+    if (lock) write_a = 0;
+    int af3_eligible = split && st->afail == 3u && !st->zwrite && !st->colclip
+                    && !st->zcopy && !st->date
+                    && rec_native_mark != PS2_VK_NATIVE_MESH;
+    int af3_rgb_only = af3_eligible && (st->fb_psm == 1u || lock);
+    int af3_1pass = af3_eligible && !af3_rgb_only && dual_src_blend_ok;
+    int af3_defer = af3_eligible && !af3_rgb_only && !dual_src_blend_ok
+                 && !st->tex_self && !(st->abe && st->alpha_c == 1u)
+                 && v != NULL && n > 0;
+    if (af3_rgb_only || af3_1pass) emit_fail = 0;
+    if (!af3_defer) af3_defer_flush();
     static int trace_mask_env = -1;
     if (vk_env_flag("PS2_TRACE_MASK", &trace_mask_env)) {
         static int nlog;
@@ -5854,21 +6422,41 @@ static void ps2_vk_draw_inner(int topology, const ps2_vk_state *st,
                   | (st->zcopy && zcopy_ok ? 1u << 10 : 0u);
     depth_key |= extra_key;
 
-    rec_one(topology, st, v, n, flags, depth_key, !split);
-    if (split) {
-        write_rgb = 1; write_a = 1; write_z = st->zwrite ? 1 : 0;
-        afail_mask(st->afail, &write_rgb, &write_a, &write_z);
-        rec_one(topology, st, v, n,
-                (flags & ~(1u << 18)) | (1u << 20),
-                ((st->zte ? st->ztst : 1u) & 3u) | ((u32)write_z << 2)
-                    | ((u32)write_rgb << 3) | ((u32)write_a << 4) | extra_key, 0);
+    if (af3_rgb_only) {
+        u32 rgb_flags = flags & ~((1u << 3) | (1u << 18));
+        u32 rgb_depth = ((st->zte ? st->ztst : 1u) & 3u)
+                      | (1u << 3) | extra_key;
+        rec_one(topology, st, v, n, rgb_flags, rgb_depth, 1, 0u);
+    } else if (af3_1pass) {
+        u32 pass_flags = (flags & ~(1u << 18)) | (1u << 30);
+        rec_one(topology, st, v, n, pass_flags, depth_key, 1, 0x200u);
+    } else if (af3_defer) {
+        u32 rgb_flags = flags & ~((1u << 3) | (1u << 18));
+        u32 rgb_depth = ((st->zte ? st->ztst : 1u) & 3u)
+                      | (1u << 3) | extra_key;
+        u32 a_depth = ((st->zte ? st->ztst : 1u) & 3u)
+                    | (1u << 4) | extra_key;
+        if (af3_a_ndraws && af3_a_rt != (u16)st->rt) af3_defer_flush();
+        rec_one(topology, st, v, n, rgb_flags, rgb_depth, 0, 0u);
+        af3_defer_push(topology, st, v, n, flags, a_depth);
+    } else {
+        rec_one(topology, st, v, n, flags, depth_key, !emit_fail, 0u);
+        if (emit_fail) {
+            rec_one(topology, st, v, n,
+                    (flags & ~(1u << 18)) | (1u << 20),
+                    ((st->zte ? st->ztst : 1u) & 3u) | ((u32)f_z << 2)
+                        | ((u32)f_rgb << 3) | ((u32)f_a << 4) | extra_key, 0, 0u);
+        }
     }
 }
 
 static void rec_one(int topology, const ps2_vk_state *st,
                     const ps2_vk_vertex *v, int n, u32 flags, u32 depth_key,
-                    int can_coalesce_mesh) {
+                    int can_coalesce_mesh, u32 blend_extra) {
     vk_draw *d;
+    u32 full_blend = (((u32)st->abe << 8) | st->alpha_a
+                    | (st->alpha_b << 2) | (st->alpha_c << 4)
+                    | (st->alpha_d << 6)) | blend_extra;
     if (st->tme && !st->tex_rt && st->tex_index < ntextures)
         textures[st->tex_index].rec_seq = tex_rec_seq;
     for (u32 ch = 0; ch < 4; ch++)
@@ -5880,9 +6468,7 @@ static void rec_one(int topology, const ps2_vk_state *st,
         if (d->native == rec_native_mark && d->topology == (u16)topology
             && d->tex == (u16)(st->tme && !st->tex_rt ? st->tex_index : 0xFFFFu)
             && d->frag_flags == flags
-            && d->blend == (((u32)st->abe << 8) | st->alpha_a
-                            | (st->alpha_b << 2) | (st->alpha_c << 4)
-                            | (st->alpha_d << 6))
+            && d->blend == full_blend
             && d->fix == st->alpha_fix
             && d->depth == depth_key
             && d->fb_w == st->fb_w && d->fb_h == st->fb_h
@@ -5908,9 +6494,7 @@ static void rec_one(int topology, const ps2_vk_state *st,
     } else if (rec_ndraws && rec_native_mark == PS2_VK_NATIVE_MESH
                && can_coalesce_mesh && rec_mesh) {
         u32 cur_wrap = st->wms | (st->wmt << 2) | (st->native_region ? 0x100u : 0u);
-        u32 cur_blend = ((u32)st->abe << 8) | st->alpha_a
-                      | (st->alpha_b << 2) | (st->alpha_c << 4)
-                      | (st->alpha_d << 6);
+        u32 cur_blend = full_blend;
         u16 cur_tex = (u16)(st->tme && !st->tex_rt ? st->tex_index : 0xFFFFu);
         d = &rec_draws[rec_ndraws - 1];
         if (d->native == PS2_VK_NATIVE_MESH && d->topology == (u16)topology
@@ -5961,8 +6545,7 @@ static void rec_one(int topology, const ps2_vk_state *st,
     d->first = rec_nverts;
     d->count = (u32)n;
     d->frag_flags = flags;
-    d->blend = ((u32)st->abe << 8) | st->alpha_a | (st->alpha_b << 2)
-             | (st->alpha_c << 4) | (st->alpha_d << 6);
+    d->blend = full_blend;
     d->fix = st->alpha_fix;
     d->depth = depth_key;
     d->seq = (u32)ps2_gs_prim_seq;
@@ -6007,6 +6590,7 @@ void ps2_vk_native_draw(const ps2_vk_native *nd, const ps2_vk_vertex *v, int n) 
     vk_draw *d;
     if (!vk_ready || n <= 0) return;
     if (ps2_vk_before_record) ps2_vk_before_record();
+    af3_defer_flush();
     if (rec_nverts + (u32)n > VK_MAX_VERTS || rec_ndraws + 1u > VK_MAX_DRAWS) {
         rec_overflow = 1;
         return;
@@ -6335,6 +6919,7 @@ int ps2_vk_present(u32 disp_x, u32 disp_y, u32 disp_w, u32 disp_h, u32 rt) {
     int replace;
     if (!vk_ready) return 0;
     if (ps2_vk_before_record) ps2_vk_before_record();
+    af3_defer_flush();
     {
         static u64 calls;
         if ((calls++ % 600ull) == 0ull)

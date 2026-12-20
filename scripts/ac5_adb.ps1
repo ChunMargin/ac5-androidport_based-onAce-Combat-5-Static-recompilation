@@ -20,6 +20,7 @@ param(
     [string]$OutFile = "",
     [switch]$NoPhases,
     [switch]$NoPresent,
+    [switch]$ProfilePasses,
     [switch]$Release,
     [switch]$Stub,
     [switch]$Static,
@@ -451,8 +452,10 @@ switch ($Action) {
         $capName = Split-Path -Leaf $localCap
         $remoteCap = "$RemoteDir/$capName"
         $remoteRes = "$RemoteDir/replay_bench_result.json"
+        $remoteProf = "$RemoteDir/replay_pass_profile.txt"
         $safeDev = ($dev -replace '[^A-Za-z0-9_-]', '_')
         $localOut = if ($OutFile) { $OutFile } else { Join-Path $RepoRoot "out/replay_bench_${safeDev}.json" }
+        $localProf = Join-Path $RepoRoot "out/replay_pass_profile_${safeDev}.txt"
 
         $remoteSzRes = Invoke-AdbRaw @("-s", $dev, "shell", "stat -c %s '$remoteCap' 2>/dev/null || echo -1")
         $remoteSzStr = ($remoteSzRes.Lines | Where-Object { $_ -and $_ -notmatch "^\*" } | Select-Object -Last 1)
@@ -468,7 +471,7 @@ switch ($Action) {
             }
         }
 
-        $null = Invoke-AdbRaw @("-s", $dev, "shell", "rm -f '$remoteRes'")
+        $null = Invoke-AdbRaw @("-s", $dev, "shell", "rm -f '$remoteRes' '$remoteProf'")
         $null = Invoke-AdbRaw @("-s", $dev, "shell", "input keyevent KEYCODE_WAKEUP")
         $null = Invoke-AdbRaw @("-s", $dev, "shell", "am force-stop $Pkg")
 
@@ -485,6 +488,9 @@ switch ($Action) {
         )
         if ($PSBoundParameters.ContainsKey("Frames")) {
             $startArgs += @("--es", "PS2_REPLAY_FIELDS", "$Frames")
+        }
+        if ($ProfilePasses) {
+            $startArgs += @("--es", "PS2_REPLAY_PROFILE_PASSES", "1")
         }
 
         Write-Host "Launching deterministic replay-bench on $dev (warmup=$Warmup loops=$Loops scale=${Scale}x nopresent=$npVal present=$PresentMode)..."
@@ -549,5 +555,13 @@ switch ($Action) {
         Write-Host ("  effective_fps     : {0:N2} | gpu_fps: {1:N2}" -f $s.effective_fps.mean, $s.gpu_fps.mean)
         Write-Host ("Counters: draws/f={0:N1} mesh={1} rp={2} snap={3} date_snaps={4} rt_sw={5} colclips={6} tex={7} ({8:N2}MB) rss={9:N1}MB" -f $s.draws_per_frame, $s.mesh_draws, $s.rp_begins, $s.snap_copies, $s.date_snaps, $s.rt_switches, $s.colclips, $s.tex_count, $s.tex_mb, $s.rss_mb)
         Write-Host "Saved JSON: $localOut"
+        if ($ProfilePasses) {
+            $profPull = Invoke-AdbRaw @("-s", $dev, "pull", $remoteProf, $localProf)
+            if ($profPull.ExitCode -eq 0 -and (Test-Path $localProf)) {
+                Write-Host "Saved Pass Profile: $localProf"
+            } else {
+                Write-Warning "Pass profile not found at $remoteProf"
+            }
+        }
     }
 }

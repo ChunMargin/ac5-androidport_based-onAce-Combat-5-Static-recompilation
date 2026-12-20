@@ -225,9 +225,25 @@ void main() {
 #endif
 
 #ifndef NO_DUAL_SRC_BLEND
-    out_blend = vec4(0.0, 0.0, 0.0, clamp(c.a, 0.0, 1.0));
-    if (fba) c.a = max(c.a, 1.0);
-    out_color = clamp(c, vec4(0.0), vec4(2.0));
+    if ((f & (1u << 30)) != 0u) {
+        bool pass;
+        if      (atst == 0u) pass = false;
+        else if (atst == 1u) pass = true;
+        else if (atst == 2u) pass = c.a <  aref;
+        else if (atst == 3u) pass = c.a <= aref;
+        else if (atst == 4u) pass = abs(c.a - aref) < (0.5 / 128.0);
+        else if (atst == 5u) pass = c.a >= aref;
+        else if (atst == 6u) pass = c.a >  aref;
+        else                 pass = abs(c.a - aref) >= (0.5 / 128.0);
+        float src_a = clamp(c.a, 0.0, 1.0);
+        if (fba) c.a = max(c.a, 1.0);
+        out_blend = vec4(src_a, src_a, src_a, pass ? 1.0 : 0.0);
+        out_color = vec4(clamp(c.rgb, 0.0, 2.0), pass ? clamp(c.a, 0.0, 1.0) : 0.0);
+    } else {
+        out_blend = vec4(0.0, 0.0, 0.0, clamp(c.a, 0.0, 1.0));
+        if (fba) c.a = max(c.a, 1.0);
+        out_color = clamp(c, vec4(0.0), vec4(2.0));
+    }
 #else
     if (fba) c.a = max(c.a, 1.0);
     out_color = vec4(clamp(c.rgb, 0.0, 2.0), clamp(c.a, 0.0, 1.0));

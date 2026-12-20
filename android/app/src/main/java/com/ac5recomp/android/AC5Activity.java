@@ -80,6 +80,7 @@ public class AC5Activity extends SDLActivity {
                 "PS2_REPLAY_FIELDS",
                 "PS2_REPLAY_NOPRESENT",
                 "PS2_REPLAY_PHASES",
+                "PS2_REPLAY_PROFILE_PASSES",
                 "PS2_REPLAY_OUT",
                 "PS2_UPSCALE",
                 "PS2_PRESENT_MODE",
