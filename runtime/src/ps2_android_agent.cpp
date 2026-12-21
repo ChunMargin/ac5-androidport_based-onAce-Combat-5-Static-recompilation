@@ -211,13 +211,14 @@ void write_status_json(char *out, int cap, bool include_dump) {
         app("\",\"oob\":\"");
         json_append_escaped(out, (size_t)cap, &pos, val.oob_keys);
         app("\"},\"clusters\":[");
+        int cluster_count = 0;
         for (int i = 0; i < PS2_TCLUSTER_COUNT; i++) {
             ps2_touch_cluster_info ci;
             if (!ps2_touch_get_cluster_info(i, &ci)) continue;
             app("%s{\"id\":%d,\"key\":\"%s\",\"ox\":%.3f,\"oy\":%.3f,\"scale\":%.3f,"
                 "\"spread\":%.3f,\"visible\":%s,\"cx\":%.1f,\"cy\":%.1f,"
                 "\"bbox\":[%.1f,%.1f,%.1f,%.1f]}",
-                i ? "," : "", ci.id, ci.key, (double)ci.ox, (double)ci.oy,
+                cluster_count++ ? "," : "", ci.id, ci.key, (double)ci.ox, (double)ci.oy,
                 (double)ci.scale, (double)ci.spread, ci.visible ? "true" : "false",
                 (double)ci.cx, (double)ci.cy,
                 (double)ci.min_x, (double)ci.min_y, (double)ci.max_x, (double)ci.max_y);

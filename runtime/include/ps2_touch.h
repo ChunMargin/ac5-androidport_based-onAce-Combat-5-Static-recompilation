@@ -13,12 +13,19 @@ typedef enum {
     PS2_TCLUSTER_RSTICK = 1,
     PS2_TCLUSTER_DPAD = 2,
     PS2_TCLUSTER_FACE = 3,
-    PS2_TCLUSTER_LSHOULDER = 4,
-    PS2_TCLUSTER_RSHOULDER = 5,
-    PS2_TCLUSTER_SYSTEM = 6,
-    PS2_TCLUSTER_L3 = 7,
+    PS2_TCLUSTER_LSHOULDER = 4, /* Reserved for responsive_v3 migration. */
+    PS2_TCLUSTER_RSHOULDER = 5, /* Reserved for responsive_v3 migration. */
+    PS2_TCLUSTER_SYSTEM = 6, /* Reserved for responsive_v3 migration. */
+    PS2_TCLUSTER_L3 = 7, /* Reserved for touch-layout compatibility. */
     PS2_TCLUSTER_R3 = 8,
-    PS2_TCLUSTER_COUNT = 9
+    PS2_TCLUSTER_L1 = 9,
+    PS2_TCLUSTER_L2 = 10,
+    PS2_TCLUSTER_R1 = 11,
+    PS2_TCLUSTER_R2 = 12,
+    PS2_TCLUSTER_SEL = 13,
+    PS2_TCLUSTER_MENU = 14,
+    PS2_TCLUSTER_START = 15,
+    PS2_TCLUSTER_COUNT = 16
 } ps2_touch_cluster_id;
 
 typedef enum {

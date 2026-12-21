@@ -60,20 +60,22 @@ Because Vulkan/ImGui renders without Android `View` nodes, `AC5Activity.java` ex
 | **Telemetry** | `ping` / `status` | Returns JSON: `pid`, `ui_mode`, `tab`, `waiting_for_disc`, `vblank_fields`, `host_fps`, `internal_scale`, `viewport`, `reloads`. |
 | **Perf Bench** | `perf start [phases\|nophases]` / `perf snapshot` / `perf stop` | Controls live CPU phase (`cntvct_el0`), `gfxq`, `vu1`, `vk-speed`, `gpu-speed` timestamps, and `/proc/self/status` memory counters; also writes `<external>/agent_perf.json`. |
 | **GSCAP2 Capture** | `cap start [frames] [filename]` / `cap status` / `cap stop` | Switches `gfxq` to sync at the field boundary and records a deterministic `GSCAP2` DMA capture into `<external>/<filename>` (default `180` fields, `bench_stage1.gscap`). |
-| **Introspection** | `ui dump` | Returns full `status` + `validation` (`valid`, `overlap_count`, `out_of_bounds_count`, `overlaps`, `oob`) + all 9 `clusters` + all 19 `controls` (`cx,cy,hw,hh,visible,held`), and writes `/sdcard/Android/data/com.ac5recomp.android/files/agent_state.json`. |
+| **Introspection** | `ui dump` | Returns full `status` + `validation` (`valid`, `overlap_count`, `out_of_bounds_count`, `overlaps`, `oob`) + all 12 touch `clusters` + all 18 touch `controls` (`cx,cy,hw,hh,visible,held`), and writes `/sdcard/Android/data/com.ac5recomp.android/files/agent_state.json`. |
 | **UI Mode & Menu** | `ui mode <game\|settings\|touch_editor>` | Switches UI mode directly without guessing screen tap coordinates. |
 | | `menu open` / `menu close` / `menu toggle` / `menu tab <0..4>` | Controls Mobile Settings tabs (`0=Quick, 1=Display, 2=Graphics, 3=Touch, 4=Gamepad`). |
 | **Viewport Sim** | `viewport <w> <h> [dpi]` / `viewport reset` | Simulates another device resolution/aspect/cutout on the connected hardware; always `viewport reset` when done. |
 | **Touch Config** | `touch on\|off` / `touch opacity <0.15..0.95>` / `touch scale <0.65..1.45>` | Adjusts overlay visibility, transparency, and global scale (`touch_layout.ini` auto-saves). |
 | | `touch floating <0\|1>` / `touch diagonal <0\|1>` | Toggles floating stick origin and 8-way D-Pad diagonal sweep. |
 | | `touch preset <default\|dogfight\|claw\|compact\|0..3>` | Applies an ergonomic preset. |
-| | `touch editor <open\|save\|cancel>` / `touch select <cluster>` | Opens/saves/cancels **Configure Touch Layout** and selects a cluster (`lstick`, `rstick`, `dpad`, `face`, `lshoulder`, `rshoulder`, `system`, `l3`, `r3`). |
-| | `touch set <cluster> <ox> <oy> [scale] [spread] [visible]` | Sets exact `u`-unit offset, per-cluster scale, spread, and visibility. |
-| | `touch mirror <cluster>` / `touch reset [cluster]` / `touch save` / `touch reload` | Mirrors L/R pairs, resets a cluster or entire layout, or saves/reloads `touch_layout.ini`. |
+| | `touch editor <open\|save\|cancel>` / `touch select <cluster>` | Opens/saves/cancels **Configure Touch Layout** and selects a cluster (`lstick`, `rstick`, `dpad`, `face`, `l1`, `l2`, `r1`, `r2`, `sel`, `menu`, `start`, `r3`). |
+| | `touch set <cluster> <ox> <oy> [scale] [spread] [visible]` | Sets exact `u`-unit offset, per-cluster scale, spread, and visibility. Spread is used by D-Pad and face-button clusters. |
+| | `touch mirror <cluster>` / `touch reset [cluster]` / `touch save` / `touch reload` | Mirrors paired clusters (including SEL/START), resets a cluster or entire layout, or saves/reloads `touch_layout.ini`. |
 | **Pad Injection** | `pad press <action> [ms]` | Injects synthetic DualShock 2 button press (`start, select, cross/x, circle/o, triangle/t, square/s, up, down, left, right, l1, r1, l2, r2, l3, r3`). |
 | | `pad stick <left\|right> <x> <y> [ms]` | Deflects stick (`-1.0..1.0`) for `ms` milliseconds (`20..10000`). |
 | | `pad clear` | Immediately releases all synthetic pad overrides. |
 | **Runtime** | `preset <0..3>` / `fps on\|off` / `rescan` / `reload` | Switches graphics preset (`0=Low..3=Ultra`), FPS HUD, triggers ISO rescan, or forces config reload. |
+
+The touch layout uses `responsive_v4`; existing `responsive_v3` shoulder and system-bar layouts are migrated on load. SEL, MENU, START, L1, L2, R1, and R2 have independent touch positions; face buttons display `□`, `△`, `○`, and `✕`. L3 is not a touch control. The `pad press l3` test action remains available for synthetic controller input.
 
 ---
 

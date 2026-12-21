@@ -934,6 +934,9 @@ void ps2_ui_shared_binding_table(bool pad) {
             ImGui::TableSetupColumn("Primary", ImGuiTableColumnFlags_WidthStretch, 1.0f);
             ImGui::TableSetupColumn("Secondary", ImGuiTableColumnFlags_WidthStretch, 1.0f);
             for (int act : grp.acts) {
+#ifdef __ANDROID__
+                if (act == PS2_ACT_L3) continue;
+#endif
                 ImGui::TableNextRow();
                 ImGui::TableSetColumnIndex(0);
                 ImGui::AlignTextToFramePadding();
@@ -1026,8 +1029,10 @@ int ps2_ui_init(const ps2_ui_init_info *info) {
     ImGuiIO &io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.LogFilename = nullptr;
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad
-                    | ImGuiConfigFlags_NoMouseCursorChange;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad | ImGuiConfigFlags_NoMouseCursorChange;
+#ifndef __ANDROID__
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+#endif
     ps2_ui_g_window = info->window;
     ps2_ui_g_max_aniso = info->max_anisotropy;
     ps2_ui_g_dpi = SDL_GetWindowDisplayScale(info->window);
@@ -1080,7 +1085,11 @@ int ps2_ui_init(const ps2_ui_init_info *info) {
         return -1;
     }
     g_init = true;
+#ifdef __ANDROID__
+    ps2_log("ui: Dear ImGui %s ready -- MENU or Back opens the settings menu", IMGUI_VERSION);
+#else
     ps2_log("ui: Dear ImGui %s ready -- F4 opens the settings menu", IMGUI_VERSION);
+#endif
     if (const char *e = getenv("PS2_UI_OPEN")) {
         ps2_ui_set_visible(1);
 #ifdef __ANDROID__

@@ -45,7 +45,6 @@ enum BtnIndex {
     IDX_O,
     IDX_X,
     IDX_S,
-    IDX_L3,
     IDX_R3,
     kNumButtons
 };
@@ -58,38 +57,47 @@ struct BtnDef {
 };
 
 const BtnDef kBtnDefs[kNumButtons] = {
-    { PS2_ACT_L2,       PS2_TCLUSTER_LSHOULDER, "L2",    "L2" },
-    { PS2_ACT_L1,       PS2_TCLUSTER_LSHOULDER, "L1",    "L1" },
-    { PS2_ACT_R1,       PS2_TCLUSTER_RSHOULDER, "R1",    "R1" },
-    { PS2_ACT_R2,       PS2_TCLUSTER_RSHOULDER, "R2",    "R2" },
-    { PS2_ACT_SELECT,   PS2_TCLUSTER_SYSTEM,    "SEL",   "SEL" },
-    { -1,               PS2_TCLUSTER_SYSTEM,    "MENU",  "MENU" },
-    { PS2_ACT_START,    PS2_TCLUSTER_SYSTEM,    "START", "START" },
+    { PS2_ACT_L2,       PS2_TCLUSTER_L2,        "L2",    "L2" },
+    { PS2_ACT_L1,       PS2_TCLUSTER_L1,        "L1",    "L1" },
+    { PS2_ACT_R1,       PS2_TCLUSTER_R1,        "R1",    "R1" },
+    { PS2_ACT_R2,       PS2_TCLUSTER_R2,        "R2",    "R2" },
+    { PS2_ACT_SELECT,   PS2_TCLUSTER_SEL,       "SEL",   "SEL" },
+    { -1,               PS2_TCLUSTER_MENU,      "MENU",  "MENU" },
+    { PS2_ACT_START,    PS2_TCLUSTER_START,     "START", "START" },
     { PS2_ACT_UP,       PS2_TCLUSTER_DPAD,      "UP",    "^" },
     { PS2_ACT_DOWN,     PS2_TCLUSTER_DPAD,      "DOWN",  "v" },
     { PS2_ACT_LEFT,     PS2_TCLUSTER_DPAD,      "LEFT",  "<" },
     { PS2_ACT_RIGHT,    PS2_TCLUSTER_DPAD,      "RIGHT", ">" },
-    { PS2_ACT_TRIANGLE, PS2_TCLUSTER_FACE,      "T",     "T" },
-    { PS2_ACT_CIRCLE,   PS2_TCLUSTER_FACE,      "O",     "O" },
-    { PS2_ACT_CROSS,    PS2_TCLUSTER_FACE,      "X",     "X" },
-    { PS2_ACT_SQUARE,   PS2_TCLUSTER_FACE,      "S",     "S" },
-    { PS2_ACT_L3,       PS2_TCLUSTER_L3,        "L3",    "L3" },
+    { PS2_ACT_TRIANGLE, PS2_TCLUSTER_FACE,      "T",     "△" },
+    { PS2_ACT_CIRCLE,   PS2_TCLUSTER_FACE,      "O",     "○" },
+    { PS2_ACT_CROSS,    PS2_TCLUSTER_FACE,      "X",     "✕" },
+    { PS2_ACT_SQUARE,   PS2_TCLUSTER_FACE,      "S",     "□" },
     { PS2_ACT_R3,       PS2_TCLUSTER_R3,        "R3",    "R3" },
 };
 
 const char *const kClusterKeys[PS2_TCLUSTER_COUNT] = {
-    "lstick", "rstick", "dpad", "face", "lshoulder", "rshoulder", "system", "l3", "r3"
+    "lstick", "rstick", "dpad", "face", "lshoulder", "rshoulder", "system", "", "r3",
+    "l1", "l2", "r1", "r2", "sel", "menu", "start"
 };
 
 const char *const kClusterNames[PS2_TCLUSTER_COUNT] = {
     "Left Stick", "Right Stick", "D-Pad", "Face Buttons",
     "L1 / L2 Shoulders", "R1 / R2 Shoulders", "System Bar",
-    "L3 Button", "R3 Button"
+    "", "R3 Button", "L1 Button", "L2 Button", "R1 Button", "R2 Button",
+    "Select Button", "Menu Button", "Start Button"
 };
 
 const char *const kPresetNames[PS2_TPRESET_COUNT] = {
     "Default Flight", "Dogfight Pro", "Claw / Tablet", "Compact Thumbs"
 };
+
+bool cluster_available(int cluster_id) {
+    return cluster_id >= 0 && cluster_id < PS2_TCLUSTER_COUNT &&
+           cluster_id != PS2_TCLUSTER_LSHOULDER &&
+           cluster_id != PS2_TCLUSTER_RSHOULDER &&
+           cluster_id != PS2_TCLUSTER_SYSTEM &&
+           cluster_id != PS2_TCLUSTER_L3;
+}
 
 struct ClusterCfg {
     float ox;
@@ -112,6 +120,38 @@ struct ResponsiveTouchCfg {
     unsigned char brd_r  = 150, brd_g  = 232,  brd_b  = 188;
     unsigned char act_r  = 85,  act_g  = 215,  act_b  = 130;
 };
+
+void set_shoulder_pair(ResponsiveTouchCfg &cfg, bool left, float center_ox, float oy,
+                       float scale, float spread, int visible) {
+    float offset = scale * (0.42f * 1.55f + 0.12f * spread);
+    auto set = [&](int id, float ox) {
+        cfg.clusters[id] = { ox, oy, scale, 1.0f, visible };
+    };
+    if (left) {
+        set(PS2_TCLUSTER_L2, center_ox - offset);
+        set(PS2_TCLUSTER_L1, center_ox + offset);
+    } else {
+        set(PS2_TCLUSTER_R1, center_ox + offset);
+        set(PS2_TCLUSTER_R2, center_ox - offset);
+    }
+}
+
+void set_system_trio(ResponsiveTouchCfg &cfg, float center_ox, float oy,
+                     float scale, float spread, int side_buttons_visible) {
+    float sel_offset = scale * (0.34f * (1.90f + 1.60f) + 0.26f * spread);
+    float start_offset = scale * (0.34f * (1.90f + 1.75f) + 0.26f * spread);
+    cfg.clusters[PS2_TCLUSTER_SEL] = {
+        center_ox - sel_offset, oy, scale, 1.0f, side_buttons_visible
+    };
+    cfg.clusters[PS2_TCLUSTER_MENU] = { center_ox, oy, scale, 1.0f, 1 };
+    cfg.clusters[PS2_TCLUSTER_START] = {
+        center_ox + start_offset, oy, scale, 1.0f, side_buttons_visible
+    };
+}
+
+bool cluster_has_spread(int cluster_id) {
+    return cluster_id == PS2_TCLUSTER_DPAD || cluster_id == PS2_TCLUSTER_FACE;
+}
 
 struct ComputedButton {
     float cx, cy;
@@ -199,10 +239,9 @@ void apply_preset_to_cfg(ResponsiveTouchCfg &cfg, int preset_id) {
     cfg.clusters[PS2_TCLUSTER_RSTICK]    = { 3.70f,  1.55f, 1.00f, 1.00f, 1 };
     cfg.clusters[PS2_TCLUSTER_DPAD]      = { 1.95f, -1.15f, 1.00f, 1.00f, 1 };
     cfg.clusters[PS2_TCLUSTER_FACE]      = { 2.15f, -0.35f, 1.00f, 1.00f, 1 };
-    cfg.clusters[PS2_TCLUSTER_LSHOULDER] = { 1.45f,  0.48f, 1.00f, 1.00f, 1 };
-    cfg.clusters[PS2_TCLUSTER_RSHOULDER] = { 1.45f,  0.48f, 1.00f, 1.00f, 1 };
-    cfg.clusters[PS2_TCLUSTER_SYSTEM]    = { 0.00f,  0.42f, 1.00f, 1.00f, 1 };
-    cfg.clusters[PS2_TCLUSTER_L3]        = { 4.65f,  0.72f, 1.00f, 1.00f, 1 };
+    set_shoulder_pair(cfg, true,  1.45f, 0.48f, 1.00f, 1.00f, 1);
+    set_shoulder_pair(cfg, false, 1.45f, 0.48f, 1.00f, 1.00f, 1);
+    set_system_trio(cfg, 0.00f, 0.42f, 1.00f, 1.00f, 1);
     cfg.clusters[PS2_TCLUSTER_R3]        = { 5.75f,  0.72f, 1.00f, 1.00f, 1 };
 
     if (p == PS2_TPRESET_DOGFIGHT) {
@@ -211,10 +250,9 @@ void apply_preset_to_cfg(ResponsiveTouchCfg &cfg, int preset_id) {
         cfg.clusters[PS2_TCLUSTER_RSTICK]    = { 4.30f,  1.35f, 0.94f, 1.00f, 1 };
         cfg.clusters[PS2_TCLUSTER_DPAD]      = { 1.85f, -1.25f, 0.95f, 0.95f, 1 };
         cfg.clusters[PS2_TCLUSTER_FACE]      = { 2.10f, -0.75f, 1.10f, 1.04f, 1 };
-        cfg.clusters[PS2_TCLUSTER_LSHOULDER] = { 1.60f,  0.54f, 1.16f, 1.05f, 1 };
-        cfg.clusters[PS2_TCLUSTER_RSHOULDER] = { 1.60f,  0.54f, 1.16f, 1.05f, 1 };
-        cfg.clusters[PS2_TCLUSTER_SYSTEM]    = { 0.00f,  0.40f, 0.92f, 1.00f, 1 };
-        cfg.clusters[PS2_TCLUSTER_L3]        = { 4.85f,  0.72f, 1.00f, 1.00f, 1 };
+        set_shoulder_pair(cfg, true,  1.60f, 0.54f, 1.16f, 1.05f, 1);
+        set_shoulder_pair(cfg, false, 1.60f, 0.54f, 1.16f, 1.05f, 1);
+        set_system_trio(cfg, 0.00f, 0.40f, 0.92f, 1.00f, 1);
         cfg.clusters[PS2_TCLUSTER_R3]        = { 6.20f,  0.72f, 1.00f, 1.00f, 1 };
     } else if (p == PS2_TPRESET_CLAW) {
         /* Shoulders brought slightly inward/downward for 4-finger claw tablet grip */
@@ -222,10 +260,9 @@ void apply_preset_to_cfg(ResponsiveTouchCfg &cfg, int preset_id) {
         cfg.clusters[PS2_TCLUSTER_RSTICK]    = { 4.20f,  1.45f, 0.96f, 1.00f, 1 };
         cfg.clusters[PS2_TCLUSTER_DPAD]      = { 1.80f, -1.15f, 0.92f, 0.95f, 1 };
         cfg.clusters[PS2_TCLUSTER_FACE]      = { 2.05f, -0.65f, 1.04f, 1.02f, 1 };
-        cfg.clusters[PS2_TCLUSTER_LSHOULDER] = { 2.00f,  0.80f, 1.12f, 1.10f, 1 };
-        cfg.clusters[PS2_TCLUSTER_RSHOULDER] = { 2.00f,  0.80f, 1.12f, 1.10f, 1 };
-        cfg.clusters[PS2_TCLUSTER_SYSTEM]    = { 0.00f,  0.40f, 0.90f, 1.00f, 1 };
-        cfg.clusters[PS2_TCLUSTER_L3]        = { 4.85f,  0.72f, 0.98f, 1.00f, 1 };
+        set_shoulder_pair(cfg, true,  2.00f, 0.80f, 1.12f, 1.10f, 1);
+        set_shoulder_pair(cfg, false, 2.00f, 0.80f, 1.12f, 1.10f, 1);
+        set_system_trio(cfg, 0.00f, 0.40f, 0.90f, 1.00f, 1);
         cfg.clusters[PS2_TCLUSTER_R3]        = { 6.10f,  0.72f, 0.98f, 1.00f, 1 };
     } else if (p == PS2_TPRESET_COMPACT) {
         /* Tighter edge hugging for maximum unobstructed center HUD/cockpit visibility */
@@ -233,10 +270,9 @@ void apply_preset_to_cfg(ResponsiveTouchCfg &cfg, int preset_id) {
         cfg.clusters[PS2_TCLUSTER_RSTICK]    = { 3.15f,  1.35f, 0.86f, 1.00f, 1 };
         cfg.clusters[PS2_TCLUSTER_DPAD]      = { 1.65f, -1.05f, 0.86f, 0.92f, 1 };
         cfg.clusters[PS2_TCLUSTER_FACE]      = { 1.85f, -0.30f, 0.90f, 0.94f, 1 };
-        cfg.clusters[PS2_TCLUSTER_LSHOULDER] = { 1.25f,  0.42f, 0.88f, 0.95f, 1 };
-        cfg.clusters[PS2_TCLUSTER_RSHOULDER] = { 1.25f,  0.42f, 0.88f, 0.95f, 1 };
-        cfg.clusters[PS2_TCLUSTER_SYSTEM]    = { 0.00f,  0.38f, 0.86f, 0.92f, 1 };
-        cfg.clusters[PS2_TCLUSTER_L3]        = { 4.05f,  0.65f, 0.90f, 1.00f, 1 };
+        set_shoulder_pair(cfg, true,  1.25f, 0.42f, 0.88f, 0.95f, 1);
+        set_shoulder_pair(cfg, false, 1.25f, 0.42f, 0.88f, 0.95f, 1);
+        set_system_trio(cfg, 0.00f, 0.38f, 0.86f, 0.92f, 1);
         cfg.clusters[PS2_TCLUSTER_R3]        = { 4.95f,  0.65f, 0.90f, 1.00f, 1 };
     }
 }
@@ -324,98 +360,43 @@ void compute_layout(const ps2_ui_viewport &vp) {
         else cy = std::clamp(cy, sy0 + hh, sy1 - hh);
     };
 
-    /* 1. Left & Right Shoulders */
-    {
-        const ClusterCfg &lc = g_cfg.clusters[PS2_TCLUSTER_LSHOULDER];
-        float sh_r   = 0.42f * u * lc.scale;
-        float sh_asp = 1.55f;
-        float sh_hw  = sh_r * sh_asp;
-        float sh_gap = 0.24f * u * lc.spread * lc.scale;
-        float span_hw = sh_hw * 2.0f + sh_gap * 0.5f;
-        float cx = sx0 + lc.ox * u;
-        float cy = sy0 + lc.oy * u;
-        clamp_center(cx, cy, span_hw, sh_r);
-        float dx = sh_hw + sh_gap * 0.5f;
-        bool vis = (lc.visible != 0);
-        g_computed_btns[IDX_L2] = { cx - dx, cy, sh_r, sh_asp, vis };
-        g_computed_btns[IDX_L1] = { cx + dx, cy, sh_r, sh_asp, vis };
-        g_computed_boxes[PS2_TCLUSTER_LSHOULDER] = {
-            cx, cy, cx - span_hw, cy - sh_r, cx + span_hw, cy + sh_r, sx0, sy0, 1.0f, 1.0f
+    auto compute_rect_button = [&](int button_id, int cluster_id, float anchor_x, float anchor_y,
+                                   float dir_x, float radius_scale, float aspect) {
+        const ClusterCfg &cfg = g_cfg.clusters[cluster_id];
+        float radius = radius_scale * u * cfg.scale;
+        float cx = anchor_x + dir_x * cfg.ox * u;
+        float cy = anchor_y + cfg.oy * u;
+        float hw = radius * aspect;
+        clamp_center(cx, cy, hw, radius);
+        g_computed_btns[button_id] = { cx, cy, radius, aspect, cfg.visible != 0 };
+        g_computed_boxes[cluster_id] = {
+            cx, cy, cx - hw, cy - radius, cx + hw, cy + radius,
+            anchor_x, anchor_y, dir_x, 1.0f
         };
+    };
+
+    /* Each shoulder and system button has its own editable touch cluster. */
+    compute_rect_button(IDX_L1, PS2_TCLUSTER_L1, sx0, sy0, 1.0f, 0.42f, 1.55f);
+    compute_rect_button(IDX_L2, PS2_TCLUSTER_L2, sx0, sy0, 1.0f, 0.42f, 1.55f);
+    compute_rect_button(IDX_R1, PS2_TCLUSTER_R1, sx1, sy0, -1.0f, 0.42f, 1.55f);
+    compute_rect_button(IDX_R2, PS2_TCLUSTER_R2, sx1, sy0, -1.0f, 0.42f, 1.55f);
+    compute_rect_button(IDX_SEL, PS2_TCLUSTER_SEL, smx, sy0, 1.0f, 0.34f, 1.60f);
+    compute_rect_button(IDX_MENU, PS2_TCLUSTER_MENU, smx, sy0, 1.0f, 0.34f, 1.90f);
+    compute_rect_button(IDX_START, PS2_TCLUSTER_START, smx, sy0, 1.0f, 0.34f, 1.75f);
+
+    float l1_r = g_computed_btns[IDX_L1].cx
+               + g_computed_btns[IDX_L1].r * g_computed_btns[IDX_L1].aspect;
+    float sel_left = g_computed_btns[IDX_SEL].cx
+                   - g_computed_btns[IDX_SEL].r * g_computed_btns[IDX_SEL].aspect;
+    float fps_gap = sel_left - l1_r;
+    if (g_computed_btns[IDX_SEL].visible && fps_gap >= 110.0f * dpi) {
+        g_fps_x = (l1_r + sel_left) * 0.5f;
+        g_fps_y = g_computed_btns[IDX_MENU].cy - g_computed_btns[IDX_MENU].r;
+    } else {
+        g_fps_x = g_computed_btns[IDX_MENU].cx;
+        g_fps_y = g_computed_btns[IDX_MENU].cy + g_computed_btns[IDX_MENU].r + 6.0f * dpi;
     }
-    {
-        const ClusterCfg &rc = g_cfg.clusters[PS2_TCLUSTER_RSHOULDER];
-        float sh_r   = 0.42f * u * rc.scale;
-        float sh_asp = 1.55f;
-        float sh_hw  = sh_r * sh_asp;
-        float sh_gap = 0.24f * u * rc.spread * rc.scale;
-        float span_hw = sh_hw * 2.0f + sh_gap * 0.5f;
-        float cx = sx1 - rc.ox * u;
-        float cy = sy0 + rc.oy * u;
-        clamp_center(cx, cy, span_hw, sh_r);
-        float dx = sh_hw + sh_gap * 0.5f;
-        bool vis = (rc.visible != 0);
-        g_computed_btns[IDX_R1] = { cx - dx, cy, sh_r, sh_asp, vis };
-        g_computed_btns[IDX_R2] = { cx + dx, cy, sh_r, sh_asp, vis };
-        g_computed_boxes[PS2_TCLUSTER_RSHOULDER] = {
-            cx, cy, cx - span_hw, cy - sh_r, cx + span_hw, cy + sh_r, sx1, sy0, -1.0f, 1.0f
-        };
-    }
-
-    /* 2. Top-Center System Bar */
-    {
-        const ClusterCfg &sc = g_cfg.clusters[PS2_TCLUSTER_SYSTEM];
-        float sys_r     = 0.34f * u * sc.scale;
-        float sel_asp   = 1.60f;
-        float menu_asp  = 1.90f;
-        float start_asp = 1.75f;
-        float sys_gap   = 0.26f * u * sc.spread * sc.scale;
-
-        float l1_r = g_computed_btns[IDX_L1].cx + g_computed_btns[IDX_L1].r * g_computed_btns[IDX_L1].aspect;
-        float r1_l = g_computed_btns[IDX_R1].cx - g_computed_btns[IDX_R1].r * g_computed_btns[IDX_R1].aspect;
-        float avail_mid = std::max(40.0f * dpi, (r1_l - l1_r) - 0.44f * u);
-        float raw_mid_w = 2.0f * sys_r * (sel_asp + menu_asp + start_asp) + 2.0f * sys_gap;
-        if (std::fabs(sc.ox) < 0.25f && sc.oy < 1.15f && raw_mid_w > avail_mid) {
-            float mid_k = std::clamp(avail_mid / raw_mid_w, 0.48f, 1.0f);
-            sys_r   *= mid_k;
-            sys_gap *= mid_k;
-        }
-
-        float menu_hw  = sys_r * menu_asp;
-        float sel_hw   = sys_r * sel_asp;
-        float start_hw = sys_r * start_asp;
-        float left_ext  = menu_hw + sys_gap + sel_hw * 2.0f;
-        float right_ext = menu_hw + sys_gap + start_hw * 2.0f;
-        float max_hw = std::max(left_ext, right_ext);
-
-        float cx = smx + sc.ox * u;
-        float cy = sy0 + sc.oy * u;
-        clamp_center(cx, cy, max_hw, sys_r);
-
-        bool vis_extra = (sc.visible != 0);
-        g_computed_btns[IDX_MENU]  = { cx, cy, sys_r, menu_asp, true };
-        g_computed_btns[IDX_SEL]   = { cx - menu_hw - sys_gap - sel_hw,   cy, sys_r, sel_asp,   vis_extra };
-        g_computed_btns[IDX_START] = { cx + menu_hw + sys_gap + start_hw, cy, sys_r, start_asp, vis_extra };
-        g_computed_boxes[PS2_TCLUSTER_SYSTEM] = {
-            cx, cy,
-            vis_extra ? (cx - left_ext)  : (cx - menu_hw), cy - sys_r,
-            vis_extra ? (cx + right_ext) : (cx + menu_hw), cy + sys_r,
-            smx, sy0, 1.0f, 1.0f
-        };
-
-        /* FPS Pill Anchor */
-        float sel_left = g_computed_btns[IDX_SEL].cx - sel_hw;
-        float fps_gap = sel_left - l1_r;
-        if (vis_extra && fps_gap >= 110.0f * dpi && std::fabs(sc.ox) < 0.3f) {
-            g_fps_x = (l1_r + sel_left) * 0.5f;
-            g_fps_y = cy - sys_r;
-            g_fps_pivot = 0.5f;
-        } else {
-            g_fps_x = cx;
-            g_fps_y = cy + sys_r + 6.0f * dpi;
-            g_fps_pivot = 0.5f;
-        }
-    }
+    g_fps_pivot = 0.5f;
 
     /* 3. Lower Left & Right Analog Sticks */
     {
@@ -454,7 +435,8 @@ void compute_layout(const ps2_ui_viewport &vp) {
 
         bool dpad_drag = (g_editor_dragging && g_editor_selected == PS2_TCLUSTER_DPAD);
         if (!dpad_drag && std::fabs(dc.oy - (-1.15f)) < 0.05f) {
-            float l_top = g_computed_boxes[PS2_TCLUSTER_LSHOULDER].max_y;
+            float l_top = std::max(g_computed_boxes[PS2_TCLUSTER_L1].max_y,
+                                   g_computed_boxes[PS2_TCLUSTER_L2].max_y);
             float s_bot = g_computed_lstick.cy - g_computed_lstick.r;
             float dp_min_cy = l_top + ext + 0.25f * u;
             float dp_max_cy = s_bot - ext - 0.22f * u;
@@ -494,7 +476,8 @@ void compute_layout(const ps2_ui_viewport &vp) {
 
         bool face_drag = (g_editor_dragging && g_editor_selected == PS2_TCLUSTER_FACE);
         if (!face_drag && std::fabs(fc.oy - (-0.35f)) < 0.05f) {
-            float r_top = g_computed_boxes[PS2_TCLUSTER_RSHOULDER].max_y;
+            float r_top = std::max(g_computed_boxes[PS2_TCLUSTER_R1].max_y,
+                                   g_computed_boxes[PS2_TCLUSTER_R2].max_y);
             float rs_y  = g_computed_rstick.cy;
             float rs_r  = g_computed_rstick.r;
             float f_min_cy = r_top + ext + 0.25f * u;
@@ -514,18 +497,7 @@ void compute_layout(const ps2_ui_viewport &vp) {
         };
     }
 
-    /* 6. L3 & R3 Stick-Click Buttons near each analog stick */
-    {
-        const ClusterCfg &l3c = g_cfg.clusters[PS2_TCLUSTER_L3];
-        float r = 0.44f * u * l3c.scale;
-        float cx = sx0 + l3c.ox * u;
-        float cy = sy1 - l3c.oy * u;
-        clamp_center(cx, cy, r, r);
-        g_computed_btns[IDX_L3] = { cx, cy, r, 0.0f, l3c.visible != 0 };
-        g_computed_boxes[PS2_TCLUSTER_L3] = {
-            cx, cy, cx - r, cy - r, cx + r, cy + r, sx0, sy1, 1.0f, -1.0f
-        };
-    }
+    /* 6. R3 Stick-Click Button near the right analog stick */
     {
         const ClusterCfg &r3c = g_cfg.clusters[PS2_TCLUSTER_R3];
         float r = 0.44f * u * r3c.scale;
@@ -604,9 +576,9 @@ bool write_layout_file(const char *path) {
     FILE *f = std::fopen(path, "w");
     if (!f) return false;
     std::fprintf(f,
-        "# AC5 Android Port - Responsive Edge-Anchored Touch Layout (v3)\n"
+        "# AC5 Android Port - Responsive Edge-Anchored Touch Layout (v4)\n"
         "# Automatically adapts across phones, foldables, and tablets using isotropic u units.\n\n"
-        "format = responsive_v3\n"
+        "format = responsive_v4\n"
         "enabled = %d\n"
         "opacity = %.3f\n"
         "scale = %.3f\n"
@@ -622,6 +594,7 @@ bool write_layout_file(const char *path) {
         (double)g_cfg.safe_margin_x, (double)g_cfg.safe_margin_y);
 
     for (int i = 0; i < PS2_TCLUSTER_COUNT; i++) {
+        if (!cluster_available(i)) continue;
         const ClusterCfg &c = g_cfg.clusters[i];
         std::fprintf(f, "%-13s = %.3f %.3f %.3f %.3f %d\n",
                      kClusterKeys[i], (double)c.ox, (double)c.oy,
@@ -648,6 +621,24 @@ bool load_layout_file(const char *path, int *format_ver_out = nullptr) {
     init_default_cfg(next);
     bool next_enabled = g_enabled;
     float next_opacity = g_opacity;
+    ClusterCfg legacy_lshoulder = { 1.45f, 0.48f, 1.0f, 1.0f, 1 };
+    ClusterCfg legacy_rshoulder = legacy_lshoulder;
+    ClusterCfg legacy_system = { 0.0f, 0.42f, 1.0f, 1.0f, 1 };
+    bool has_legacy_lshoulder = false;
+    bool has_legacy_rshoulder = false;
+    bool has_legacy_system = false;
+
+    auto parse_cluster_cfg = [](ClusterCfg &cfg, const char *value) {
+        float ox = cfg.ox, oy = cfg.oy, scale = cfg.scale, spread = cfg.spread;
+        int visible = cfg.visible;
+        int n = std::sscanf(value, "%f %f %f %f %d", &ox, &oy, &scale, &spread, &visible);
+        if (n < 2) return;
+        cfg.ox = std::clamp(ox, -18.0f, 18.0f);
+        cfg.oy = std::clamp(oy, -12.0f, 14.0f);
+        if (n >= 3) cfg.scale = std::clamp(scale, 0.55f, 1.65f);
+        if (n >= 4) cfg.spread = std::clamp(spread, 0.70f, 1.45f);
+        if (n >= 5) cfg.visible = visible ? 1 : 0;
+    };
 
     char line[256];
     while (std::fgets(line, sizeof(line), f)) {
@@ -669,7 +660,8 @@ bool load_layout_file(const char *path, int *format_ver_out = nullptr) {
         }
 
         if (std::strcmp(key, "format") == 0) {
-            if (std::strcmp(val, "responsive_v3") == 0) fmt_ver = 3;
+            if (std::strcmp(val, "responsive_v4") == 0) fmt_ver = 4;
+            else if (std::strcmp(val, "responsive_v3") == 0) fmt_ver = 3;
             else if (std::strcmp(val, "responsive_v2") == 0) fmt_ver = 2;
         } else if (std::strcmp(key, "enabled") == 0) {
             next_enabled = (std::atoi(val) != 0);
@@ -692,9 +684,13 @@ bool load_layout_file(const char *path, int *format_ver_out = nullptr) {
         } else if (std::strcmp(key, "top_bar_y") == 0) {
             float ty = std::clamp(std::strtof(val, nullptr), -1.0f, 3.0f);
             float oy = std::clamp(0.42f + ty * 0.25f, 0.25f, 6.0f);
-            next.clusters[PS2_TCLUSTER_LSHOULDER].oy = oy + 0.06f;
-            next.clusters[PS2_TCLUSTER_RSHOULDER].oy = oy + 0.06f;
-            next.clusters[PS2_TCLUSTER_SYSTEM].oy = oy;
+            next.clusters[PS2_TCLUSTER_L1].oy = oy + 0.06f;
+            next.clusters[PS2_TCLUSTER_L2].oy = oy + 0.06f;
+            next.clusters[PS2_TCLUSTER_R1].oy = oy + 0.06f;
+            next.clusters[PS2_TCLUSTER_R2].oy = oy + 0.06f;
+            next.clusters[PS2_TCLUSTER_SEL].oy = oy;
+            next.clusters[PS2_TCLUSTER_MENU].oy = oy;
+            next.clusters[PS2_TCLUSTER_START].oy = oy;
         } else if (std::strcmp(key, "dpad_offset") == 0) {
             float a, b;
             if (std::sscanf(val, "%f %f", &a, &b) == 2) {
@@ -725,21 +721,20 @@ bool load_layout_file(const char *path, int *format_ver_out = nullptr) {
             parse_hex_rgb(val, &next.brd_r, &next.brd_g, &next.brd_b);
         } else if (std::strcmp(key, "col_active") == 0) {
             parse_hex_rgb(val, &next.act_r, &next.act_g, &next.act_b);
+        } else if (std::strcmp(key, "lshoulder") == 0) {
+            parse_cluster_cfg(legacy_lshoulder, val);
+            has_legacy_lshoulder = true;
+        } else if (std::strcmp(key, "rshoulder") == 0) {
+            parse_cluster_cfg(legacy_rshoulder, val);
+            has_legacy_rshoulder = true;
+        } else if (std::strcmp(key, "system") == 0) {
+            parse_cluster_cfg(legacy_system, val);
+            has_legacy_system = true;
         } else {
             for (int ci = 0; ci < PS2_TCLUSTER_COUNT; ci++) {
+                if (!cluster_available(ci)) continue;
                 if (std::strcmp(key, kClusterKeys[ci]) == 0) {
-                    float a = next.clusters[ci].ox;
-                    float b = next.clusters[ci].oy;
-                    float sc = 1.0f, sp = 1.0f;
-                    int vis = 1;
-                    int n = std::sscanf(val, "%f %f %f %f %d", &a, &b, &sc, &sp, &vis);
-                    if (n >= 2) {
-                        next.clusters[ci].ox = std::clamp(a, -18.0f, 18.0f);
-                        next.clusters[ci].oy = std::clamp(b, -12.0f, 14.0f);
-                        if (n >= 3) next.clusters[ci].scale = std::clamp(sc, 0.55f, 1.65f);
-                        if (n >= 4) next.clusters[ci].spread = std::clamp(sp, 0.70f, 1.45f);
-                        if (n >= 5) next.clusters[ci].visible = vis ? 1 : 0;
-                    }
+                    parse_cluster_cfg(next.clusters[ci], val);
                     break;
                 }
             }
@@ -747,6 +742,23 @@ bool load_layout_file(const char *path, int *format_ver_out = nullptr) {
     }
     std::fclose(f);
     if (fmt_ver >= 2) {
+        if (fmt_ver < 4) {
+            if (has_legacy_lshoulder) {
+                set_shoulder_pair(next, true, legacy_lshoulder.ox, legacy_lshoulder.oy,
+                                  legacy_lshoulder.scale, legacy_lshoulder.spread,
+                                  legacy_lshoulder.visible);
+            }
+            if (has_legacy_rshoulder) {
+                set_shoulder_pair(next, false, legacy_rshoulder.ox, legacy_rshoulder.oy,
+                                  legacy_rshoulder.scale, legacy_rshoulder.spread,
+                                  legacy_rshoulder.visible);
+            }
+            if (has_legacy_system) {
+                set_system_trio(next, legacy_system.ox, legacy_system.oy,
+                                legacy_system.scale, legacy_system.spread,
+                                legacy_system.visible);
+            }
+        }
         g_cfg = next;
         g_enabled = next_enabled;
         g_opacity = next_opacity;
@@ -1021,7 +1033,7 @@ void draw_button(ImDrawList *dl, int idx, bool held, float alpha, bool force_dra
 }
 
 void update_cluster_offset_from_center(int cid, float new_cx, float new_cy) {
-    if (cid < 0 || cid >= PS2_TCLUSTER_COUNT) return;
+    if (!cluster_available(cid)) return;
     ensure_layout_ready();
     float u = std::max(8.0f, g_safe_box.u);
     const ComputedClusterBox &b = g_computed_boxes[cid];
@@ -1040,7 +1052,7 @@ void update_cluster_offset_from_center(int cid, float new_cx, float new_cy) {
     if (g_cfg.snap_grid) {
         ox = std::round(ox * 10.0f) * 0.10f;
         oy = std::round(oy * 10.0f) * 0.10f;
-        if (cid == PS2_TCLUSTER_SYSTEM && std::fabs(ox) < 0.15f) ox = 0.0f;
+        if (cid == PS2_TCLUSTER_MENU && std::fabs(ox) < 0.15f) ox = 0.0f;
         if ((cid == PS2_TCLUSTER_DPAD || cid == PS2_TCLUSTER_FACE) && std::fabs(oy) < 0.15f) oy = 0.0f;
     }
 
@@ -1052,7 +1064,7 @@ int hit_test_editor_cluster(float px, float py) {
     ensure_layout_ready();
     const float pad = 10.0f * g_safe_box.dpi;
     /* Prioritize currently selected cluster if overlapping */
-    if (g_editor_selected >= 0 && g_editor_selected < PS2_TCLUSTER_COUNT) {
+    if (cluster_available(g_editor_selected)) {
         const ComputedClusterBox &b = g_computed_boxes[g_editor_selected];
         if (px >= b.min_x - pad && px <= b.max_x + pad &&
             py >= b.min_y - pad && py <= b.max_y + pad) {
@@ -1060,6 +1072,7 @@ int hit_test_editor_cluster(float px, float py) {
         }
     }
     for (int i = 0; i < PS2_TCLUSTER_COUNT; i++) {
+        if (!cluster_available(i)) continue;
         const ComputedClusterBox &b = g_computed_boxes[i];
         if (px >= b.min_x - pad && px <= b.max_x + pad &&
             py >= b.min_y - pad && py <= b.max_y + pad) {
@@ -1124,6 +1137,7 @@ void draw_editor_inspector(const ps2_ui_viewport &vp) {
             ImGui::SetNextItemWidth(card_w * 0.54f);
             if (ImGui::BeginCombo("##ed_cluster", kClusterNames[g_editor_selected])) {
                 for (int i = 0; i < PS2_TCLUSTER_COUNT; i++) {
+                    if (!cluster_available(i)) continue;
                     bool sel = (g_editor_selected == i);
                     if (ImGui::Selectable(kClusterNames[i], sel)) {
                         g_editor_selected = i;
@@ -1134,7 +1148,7 @@ void draw_editor_inspector(const ps2_ui_viewport &vp) {
             ImGui::SameLine();
             ClusterCfg &sc = g_cfg.clusters[g_editor_selected];
             bool vis = (sc.visible != 0);
-            const char *vis_label = (g_editor_selected == PS2_TCLUSTER_SYSTEM) ? "Show SEL/START" : "Visible";
+            const char *vis_label = "Visible";
             if (ImGui::Checkbox(vis_label, &vis)) {
                 sc.visible = vis ? 1 : 0;
                 mark_dirty();
@@ -1148,10 +1162,7 @@ void draw_editor_inspector(const ps2_ui_viewport &vp) {
             }
             ImGui::SameLine();
             ImGui::SetNextItemWidth(half_w);
-            bool has_spread = (g_editor_selected != PS2_TCLUSTER_LSTICK &&
-                               g_editor_selected != PS2_TCLUSTER_RSTICK &&
-                               g_editor_selected != PS2_TCLUSTER_L3 &&
-                               g_editor_selected != PS2_TCLUSTER_R3);
+            bool has_spread = cluster_has_spread(g_editor_selected);
             if (!has_spread) ImGui::BeginDisabled();
             if (ImGui::SliderFloat("##cl_spread", &sc.spread, 0.70f, 1.45f, "Spread %.2fx")) {
                 mark_dirty();
@@ -1192,7 +1203,8 @@ void draw_editor_inspector(const ps2_ui_viewport &vp) {
                 ps2_touch_reset_cluster(g_editor_selected);
             }
             ImGui::SameLine();
-            bool can_mirror = (g_editor_selected != PS2_TCLUSTER_SYSTEM);
+            bool can_mirror = (g_editor_selected != PS2_TCLUSTER_MENU &&
+                               g_editor_selected != PS2_TCLUSTER_R3);
             if (!can_mirror) ImGui::BeginDisabled();
             if (ImGui::Button("Mirror L/R", ImVec2(half_w, btn_h))) {
                 ps2_touch_mirror_cluster(g_editor_selected);
@@ -1260,7 +1272,7 @@ void ps2_touch_init(void) {
     } else {
         int fmt_ver = 1;
         load_layout_file(path, &fmt_ver);
-        if (fmt_ver < 3) {
+        if (fmt_ver < 4) {
             if (fmt_ver < 2) {
                 bool keep_en = g_enabled;
                 float keep_op = g_opacity;
@@ -1269,7 +1281,7 @@ void ps2_touch_init(void) {
                 g_opacity = keep_op;
             }
             write_layout_file(path);
-            ps2_log("touch: migrated touch_layout.ini to responsive_v3");
+            ps2_log("touch: migrated touch_layout.ini to responsive_v4");
         }
     }
     g_layout_stamp = FileStamp();
@@ -1309,7 +1321,11 @@ void ps2_touch_reload_now(void) {
 #ifdef __ANDROID__
     char path[1200];
     touch_layout_path(path, sizeof(path));
-    if (load_layout_file(path)) {
+    int fmt_ver = 4;
+    if (load_layout_file(path, &fmt_ver)) {
+        if (fmt_ver < 4 && !write_layout_file(path)) {
+            ps2_log("touch: failed to migrate touch_layout.ini to responsive_v4");
+        }
         g_dirty = false;
         g_layout_stamp = FileStamp();
         stamp_changed(path, &g_layout_stamp);
@@ -1326,7 +1342,7 @@ void ps2_touch_reset_layout(void) {
     g_enabled = keep_enabled;
     ps2_touch_save_now();
     g_reload_count++;
-    ps2_log("touch: reset touch_layout.ini to responsive_v3 defaults (#%d)", g_reload_count);
+    ps2_log("touch: reset touch_layout.ini to responsive_v4 defaults (#%d)", g_reload_count);
 }
 
 int ps2_touch_reload_count(void) {
@@ -1427,6 +1443,7 @@ const char *ps2_touch_preset_name(int preset_id) {
 
 void ps2_touch_editor_enter(void) {
     if (g_editor_active) return;
+    if (!cluster_available(g_editor_selected)) g_editor_selected = PS2_TCLUSTER_LSTICK;
     g_editor_backup_cfg = g_cfg;
     g_editor_backup_opacity = g_opacity;
     g_editor_backup_enabled = g_enabled;
@@ -1576,6 +1593,7 @@ void ps2_touch_editor_draw(void) {
 
     /* Highlight cluster bounding boxes & active selection */
     for (int i = 0; i < PS2_TCLUSTER_COUNT; i++) {
+        if (!cluster_available(i)) continue;
         const ComputedClusterBox &b = g_computed_boxes[i];
         bool sel = (i == g_editor_selected);
         float pad = 5.0f * dpi;
@@ -1604,19 +1622,20 @@ void ps2_touch_editor_draw(void) {
 int ps2_touch_get_selected_cluster(void) { return g_editor_selected; }
 
 void ps2_touch_set_selected_cluster(int cluster_id) {
-    g_editor_selected = std::clamp(cluster_id, 0, (int)PS2_TCLUSTER_COUNT - 1);
+    cluster_id = std::clamp(cluster_id, 0, (int)PS2_TCLUSTER_COUNT - 1);
+    g_editor_selected = cluster_available(cluster_id) ? cluster_id : PS2_TCLUSTER_LSTICK;
 }
 
 int ps2_touch_cluster_from_name(const char *name) {
     if (!name || !*name) return -1;
     for (int i = 0; i < PS2_TCLUSTER_COUNT; i++) {
-        if (SDL_strcasecmp(name, kClusterKeys[i]) == 0) return i;
+        if (cluster_available(i) && SDL_strcasecmp(name, kClusterKeys[i]) == 0) return i;
     }
     return -1;
 }
 
 int ps2_touch_get_cluster_info(int cluster_id, ps2_touch_cluster_info *out) {
-    if (!out || cluster_id < 0 || cluster_id >= PS2_TCLUSTER_COUNT) return 0;
+    if (!out || !cluster_available(cluster_id)) return 0;
     ensure_layout_ready();
     const ClusterCfg &c = g_cfg.clusters[cluster_id];
     const ComputedClusterBox &b = g_computed_boxes[cluster_id];
@@ -1638,7 +1657,7 @@ int ps2_touch_get_cluster_info(int cluster_id, ps2_touch_cluster_info *out) {
 }
 
 int ps2_touch_set_cluster(int cluster_id, float ox, float oy, float scale, float spread, int visible) {
-    if (cluster_id < 0 || cluster_id >= PS2_TCLUSTER_COUNT) return 0;
+    if (!cluster_available(cluster_id)) return 0;
     ClusterCfg &c = g_cfg.clusters[cluster_id];
     c.ox = std::clamp(ox, -18.0f, 18.0f);
     c.oy = std::clamp(oy, -12.0f, 14.0f);
@@ -1650,7 +1669,7 @@ int ps2_touch_set_cluster(int cluster_id, float ox, float oy, float scale, float
 }
 
 void ps2_touch_reset_cluster(int cluster_id) {
-    if (cluster_id < 0 || cluster_id >= PS2_TCLUSTER_COUNT) return;
+    if (!cluster_available(cluster_id)) return;
     ResponsiveTouchCfg def;
     apply_preset_to_cfg(def, g_cfg.preset);
     g_cfg.clusters[cluster_id] = def.clusters[cluster_id];
@@ -1659,20 +1678,23 @@ void ps2_touch_reset_cluster(int cluster_id) {
 
 void ps2_touch_mirror_cluster(int src_cluster_id) {
     int dst = -1;
+    bool reverse_x = false;
     switch (src_cluster_id) {
     case PS2_TCLUSTER_LSTICK:    dst = PS2_TCLUSTER_RSTICK; break;
     case PS2_TCLUSTER_RSTICK:    dst = PS2_TCLUSTER_LSTICK; break;
     case PS2_TCLUSTER_DPAD:      dst = PS2_TCLUSTER_FACE; break;
     case PS2_TCLUSTER_FACE:      dst = PS2_TCLUSTER_DPAD; break;
-    case PS2_TCLUSTER_LSHOULDER: dst = PS2_TCLUSTER_RSHOULDER; break;
-    case PS2_TCLUSTER_RSHOULDER: dst = PS2_TCLUSTER_LSHOULDER; break;
-    case PS2_TCLUSTER_L3:        dst = PS2_TCLUSTER_R3; break;
-    case PS2_TCLUSTER_R3:        dst = PS2_TCLUSTER_L3; break;
+    case PS2_TCLUSTER_L1:        dst = PS2_TCLUSTER_R1; break;
+    case PS2_TCLUSTER_R1:        dst = PS2_TCLUSTER_L1; break;
+    case PS2_TCLUSTER_L2:        dst = PS2_TCLUSTER_R2; break;
+    case PS2_TCLUSTER_R2:        dst = PS2_TCLUSTER_L2; break;
+    case PS2_TCLUSTER_SEL:       dst = PS2_TCLUSTER_START; reverse_x = true; break;
+    case PS2_TCLUSTER_START:     dst = PS2_TCLUSTER_SEL; reverse_x = true; break;
     default: return;
     }
     const ClusterCfg &s = g_cfg.clusters[src_cluster_id];
     ClusterCfg &d = g_cfg.clusters[dst];
-    d.ox = s.ox;
+    d.ox = reverse_x ? -s.ox : s.ox;
     d.oy = s.oy;
     d.scale = s.scale;
     d.spread = s.spread;

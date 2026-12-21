@@ -668,6 +668,24 @@ void ps2_ui_mobile_init(SDL_Window *window, float base_dpi) {
         ps2_log("ui: using ImGui default font");
     }
 
+    static const ImWchar face_symbol_ranges[] = {
+        0x25A1, 0x25A1, 0x25B3, 0x25B3, 0x25CB, 0x25CB, 0x2715, 0x2715, 0
+    };
+    static const char *const SYMBOL_FONT_PATHS[] = {
+        "/system/fonts/NotoSansSymbols-Regular-Subsetted2.ttf",
+        "/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf",
+    };
+    ImFontConfig symbol_font_cfg;
+    symbol_font_cfg.MergeMode = true;
+    for (const char *fp : SYMBOL_FONT_PATHS) {
+        struct stat fst;
+        if (stat(fp, &fst) == 0 &&
+            io.Fonts->AddFontFromFileTTF(fp, 17.0f, &symbol_font_cfg, face_symbol_ranges) != nullptr) {
+            ps2_log("ui: merged PlayStation button symbols from %s", fp);
+            break;
+        }
+    }
+
     char path[1200];
     ui_theme_path(path, sizeof(path));
     struct stat tst;
@@ -1042,7 +1060,7 @@ void ps2_ui_mobile_draw_menu(const ps2_ui_viewport *vp_ptr) {
 
         if (ImGui::BeginChild("content_pane", ImVec2(0.0f, body_h), ImGuiChildFlags_Borders)) {
             if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)
-                && !ImGui::IsAnyItemActive()
+                && (io.MouseSource == ImGuiMouseSource_TouchScreen || !ImGui::IsAnyItemActive())
                 && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 6.0f * dpi)) {
                 ImGui::SetScrollY(ImGui::GetScrollY() - io.MouseDelta.y);
             }
@@ -1059,11 +1077,9 @@ void ps2_ui_mobile_draw_menu(const ps2_ui_viewport *vp_ptr) {
 
         ImGui::Separator();
         if (vp.dp_w < 540.0f) {
-            ImGui::TextDisabled("Back / MENU closes  |  theme #%d, touch #%d",
-                                g_theme_reload_count, ps2_touch_reload_count());
+            ImGui::TextDisabled("Swipe up/down to scroll  |  Back / MENU closes");
         } else {
-            ImGui::TextDisabled("Tap MENU or press Back to resume  |  Hot-patch active (theme #%d, touch #%d)",
-                                g_theme_reload_count, ps2_touch_reload_count());
+            ImGui::TextDisabled("Swipe up/down to scroll  |  Tap MENU or press Back to resume");
         }
     }
     ImGui::End();
