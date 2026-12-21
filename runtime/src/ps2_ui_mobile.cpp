@@ -81,6 +81,20 @@ Uint64 g_last_hot_poll_ms = 0;
 SimViewport g_sim_vp;
 float g_style_last_w = 0.0f, g_style_last_h = 0.0f, g_style_last_dpi = 0.0f;
 
+enum class TouchGestureState {
+    Idle,
+    Pending,
+    Scrolling,
+    Forwarding
+};
+
+TouchGestureState g_touch_gesture = TouchGestureState::Idle;
+float g_touch_start_x = 0.0f, g_touch_start_y = 0.0f;
+float g_touch_last_y = 0.0f;
+float g_touch_scroll_delta = 0.0f;
+ImVec2 g_content_min(0.0f, 0.0f), g_content_max(0.0f, 0.0f);
+bool g_content_bounds_valid = false;
+
 char *trim_inplace(char *s) {
     while (*s && std::isspace((unsigned char)*s)) s++;
     size_t n = std::strlen(s);
@@ -668,24 +682,6 @@ void ps2_ui_mobile_init(SDL_Window *window, float base_dpi) {
         ps2_log("ui: using ImGui default font");
     }
 
-    static const ImWchar face_symbol_ranges[] = {
-        0x25A1, 0x25A1, 0x25B3, 0x25B3, 0x25CB, 0x25CB, 0x2715, 0x2715, 0
-    };
-    static const char *const SYMBOL_FONT_PATHS[] = {
-        "/system/fonts/NotoSansSymbols-Regular-Subsetted2.ttf",
-        "/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf",
-    };
-    ImFontConfig symbol_font_cfg;
-    symbol_font_cfg.MergeMode = true;
-    for (const char *fp : SYMBOL_FONT_PATHS) {
-        struct stat fst;
-        if (stat(fp, &fst) == 0 &&
-            io.Fonts->AddFontFromFileTTF(fp, 17.0f, &symbol_font_cfg, face_symbol_ranges) != nullptr) {
-            ps2_log("ui: merged PlayStation button symbols from %s", fp);
-            break;
-        }
-    }
-
     char path[1200];
     ui_theme_path(path, sizeof(path));
     struct stat tst;
@@ -1059,8 +1055,18 @@ void ps2_ui_mobile_draw_menu(const ps2_ui_viewport *vp_ptr) {
         ImGui::SameLine();
 
         if (ImGui::BeginChild("content_pane", ImVec2(0.0f, body_h), ImGuiChildFlags_Borders)) {
+            const ImVec2 content_pos = ImGui::GetWindowPos();
+            const ImVec2 content_size = ImGui::GetWindowSize();
+            g_content_min = content_pos;
+            g_content_max = content_pos + content_size;
+            g_content_bounds_valid = true;
+
+            if (g_touch_scroll_delta != 0.0f) {
+                ImGui::SetScrollY(ImGui::GetScrollY() + g_touch_scroll_delta);
+                g_touch_scroll_delta = 0.0f;
+            }
             if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)
-                && (io.MouseSource == ImGuiMouseSource_TouchScreen || !ImGui::IsAnyItemActive())
+                && !ImGui::IsAnyItemActive()
                 && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 6.0f * dpi)) {
                 ImGui::SetScrollY(ImGui::GetScrollY() - io.MouseDelta.y);
             }
@@ -1083,6 +1089,84 @@ void ps2_ui_mobile_draw_menu(const ps2_ui_viewport *vp_ptr) {
         }
     }
     ImGui::End();
+}
+
+int ps2_ui_mobile_process_touch_event(const SDL_Event *e) {
+    if (!e) return 0;
+
+    if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+        e->button.which == SDL_TOUCH_MOUSEID &&
+        e->button.button == SDL_BUTTON_LEFT) {
+        const float x = e->button.x;
+        const float y = e->button.y;
+        g_touch_gesture = TouchGestureState::Idle;
+        if (g_content_bounds_valid &&
+            x >= g_content_min.x && x <= g_content_max.x &&
+            y >= g_content_min.y && y <= g_content_max.y) {
+            g_touch_start_x = x;
+            g_touch_start_y = y;
+            g_touch_last_y = y;
+            g_touch_gesture = TouchGestureState::Pending;
+            return 1;
+        }
+        return 0;
+    }
+
+    if (e->type == SDL_EVENT_MOUSE_MOTION &&
+        e->motion.which == SDL_TOUCH_MOUSEID &&
+        g_touch_gesture != TouchGestureState::Idle) {
+        const float x = e->motion.x;
+        const float y = e->motion.y;
+        if (g_touch_gesture == TouchGestureState::Pending) {
+            const float dx = x - g_touch_start_x;
+            const float dy = y - g_touch_start_y;
+            const float threshold = 6.0f * ps2_ui_mobile_effective_dpi();
+            if (std::fabs(dy) >= threshold && std::fabs(dy) >= std::fabs(dx)) {
+                g_touch_gesture = TouchGestureState::Scrolling;
+                g_touch_scroll_delta += -dy;
+                g_touch_last_y = y;
+                return 1;
+            }
+            if (std::fabs(dx) >= threshold && std::fabs(dx) > std::fabs(dy)) {
+                ImGuiIO &io = ImGui::GetIO();
+                io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+                io.AddMousePosEvent(g_touch_start_x, g_touch_start_y);
+                io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+                g_touch_gesture = TouchGestureState::Forwarding;
+                return 0;
+            }
+            return 1;
+        }
+        if (g_touch_gesture == TouchGestureState::Scrolling) {
+            g_touch_scroll_delta += g_touch_last_y - y;
+            g_touch_last_y = y;
+            return 1;
+        }
+        return 0;
+    }
+
+    if (e->type == SDL_EVENT_MOUSE_BUTTON_UP &&
+        e->button.which == SDL_TOUCH_MOUSEID &&
+        e->button.button == SDL_BUTTON_LEFT) {
+        if (g_touch_gesture == TouchGestureState::Pending) {
+            ImGuiIO &io = ImGui::GetIO();
+            io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+            io.AddMousePosEvent(e->button.x, e->button.y);
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+            g_touch_gesture = TouchGestureState::Idle;
+            return 1;
+        }
+        if (g_touch_gesture == TouchGestureState::Scrolling) {
+            g_touch_gesture = TouchGestureState::Idle;
+            return 1;
+        }
+        if (g_touch_gesture == TouchGestureState::Forwarding) {
+            g_touch_gesture = TouchGestureState::Idle;
+        }
+    }
+
+    return 0;
 }
 
 void ps2_ui_mobile_draw_simulated_frame(const ps2_ui_viewport *vp_ptr) {

@@ -13,6 +13,7 @@ void  ps2_ui_mobile_apply_style(const ps2_ui_viewport *vp_in);
 void  ps2_ui_mobile_sync_style(const ps2_ui_viewport *vp);
 void  ps2_ui_mobile_draw_menu(const ps2_ui_viewport *vp);
 void  ps2_ui_mobile_draw_simulated_frame(const ps2_ui_viewport *vp);
+int   ps2_ui_mobile_process_touch_event(const SDL_Event *e);
 float ps2_ui_mobile_effective_dpi(void);
 float ps2_ui_mobile_font_scale(const ps2_ui_viewport *vp);
 void  ps2_ui_mobile_poll_hot_files(void);

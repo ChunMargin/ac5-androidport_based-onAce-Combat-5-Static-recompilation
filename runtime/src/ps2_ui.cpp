@@ -1185,6 +1185,10 @@ int ps2_ui_event(const SDL_Event *e) {
         return 0;
     }
 
+#ifdef __ANDROID__
+    if (mode == PS2_UI_MODE_SETTINGS && ps2_ui_mobile_process_touch_event(e))
+        return 1;
+#endif
     ImGui_ImplSDL3_ProcessEvent(e);
     if (e->type == SDL_EVENT_FINGER_DOWN || e->type == SDL_EVENT_FINGER_MOTION ||
         e->type == SDL_EVENT_FINGER_UP || e->type == SDL_EVENT_FINGER_CANCELED ||

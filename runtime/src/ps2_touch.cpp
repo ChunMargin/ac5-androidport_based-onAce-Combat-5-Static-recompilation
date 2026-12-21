@@ -986,6 +986,26 @@ void draw_stick(ImDrawList *dl, const ComputedStick &sz, float sx, float sy,
     dl->AddCircle(knob, r * 0.34f, ring_col, 28, 1.5f);
 }
 
+void draw_face_symbol(ImDrawList *dl, int act, ImVec2 ctr, float r, ImU32 color) {
+    const float half = r * 0.36f;
+    const float thickness = std::max(1.5f, r * 0.07f);
+    if (act == PS2_ACT_TRIANGLE) {
+        const ImVec2 top(ctr.x, ctr.y - half);
+        const ImVec2 left(ctr.x - half, ctr.y + half * 0.78f);
+        const ImVec2 right(ctr.x + half, ctr.y + half * 0.78f);
+        dl->AddLine(top, left, color, thickness);
+        dl->AddLine(left, right, color, thickness);
+        dl->AddLine(right, top, color, thickness);
+    } else if (act == PS2_ACT_CIRCLE) {
+        dl->AddCircle(ctr, half, color, 24, thickness);
+    } else if (act == PS2_ACT_CROSS) {
+        dl->AddLine(ctr - ImVec2(half, half), ctr + ImVec2(half, half), color, thickness);
+        dl->AddLine(ctr + ImVec2(half, -half), ctr + ImVec2(-half, half), color, thickness);
+    } else if (act == PS2_ACT_SQUARE) {
+        dl->AddRect(ctr - ImVec2(half, half), ctr + ImVec2(half, half), color, 0.0f, 0, thickness);
+    }
+}
+
 void draw_button(ImDrawList *dl, int idx, bool held, float alpha, bool force_draw = false) {
     const ComputedButton &b = g_computed_btns[idx];
     if (!b.visible && !force_draw) return;
@@ -1018,18 +1038,22 @@ void draw_button(ImDrawList *dl, int idx, bool held, float alpha, bool force_dra
         dl->AddCircle(ctr, r, border_col, 28, held ? 2.2f : 1.5f);
     }
 
-    float font_sz = ImGui::GetFontSize();
-    ImVec2 ts = ImGui::CalcTextSize(def.label);
-    float target_sz = r * 0.90f;
-    if (b.aspect > 0.0f) {
-        float max_w = (r * b.aspect * 1.62f);
-        if (ts.x > 1.0f && (ts.x * (target_sz / font_sz)) > max_w) {
-            target_sz = font_sz * (max_w / ts.x);
+    if (def.cluster == PS2_TCLUSTER_FACE) {
+        draw_face_symbol(dl, def.act, ctr, r, text_col);
+    } else {
+        float font_sz = ImGui::GetFontSize();
+        ImVec2 ts = ImGui::CalcTextSize(def.label);
+        float target_sz = r * 0.90f;
+        if (b.aspect > 0.0f) {
+            float max_w = (r * b.aspect * 1.62f);
+            if (ts.x > 1.0f && (ts.x * (target_sz / font_sz)) > max_w) {
+                target_sz = font_sz * (max_w / ts.x);
+            }
         }
+        target_sz = std::clamp(target_sz, font_sz * 0.45f, font_sz * 1.45f);
+        ImVec2 scaled_ts(ts.x * (target_sz / font_sz), ts.y * (target_sz / font_sz));
+        dl->AddText(nullptr, target_sz, ctr - scaled_ts * 0.5f, text_col, def.label);
     }
-    target_sz = std::clamp(target_sz, font_sz * 0.45f, font_sz * 1.45f);
-    ImVec2 scaled_ts(ts.x * (target_sz / font_sz), ts.y * (target_sz / font_sz));
-    dl->AddText(nullptr, target_sz, ctr - scaled_ts * 0.5f, text_col, def.label);
 }
 
 void update_cluster_offset_from_center(int cid, float new_cx, float new_cy) {
