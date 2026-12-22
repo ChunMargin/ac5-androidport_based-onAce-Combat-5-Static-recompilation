@@ -1,5 +1,6 @@
 #include "ps2_runtime.h"
 #include "ps2_hle.h"
+#include "ps2_perf.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -127,6 +128,12 @@ static u32 bit_peek(u32 n) {
     u64 v;
     int i;
     if (!n) return 0;
+    if (byte + 8u <= in_len) {
+        u64 raw;
+        memcpy(&raw, in_buf + byte, 8);
+        raw = __builtin_bswap64(raw);
+        return (u32)((raw << sh) >> (64u - n));
+    }
     v = 0;
     for (i = 0; i < 5; i++)
         v = (v << 8) | (u64)(byte + (u32)i < in_len ? in_buf[byte + (u32)i] : 0u);
@@ -337,36 +344,116 @@ static const u8 qscale_nonlin[32] = {
     24,28,32,36,40,44,48,52,56,64,72,80,88,96,104,112
 };
 
-static double idct_c[8][8];
-
 static void idct_init(void) {
-    int u, x;
-    for (u = 0; u < 8; u++)
-        for (x = 0; x < 8; x++)
-            idct_c[u][x] = (u ? 1.0 : 0.70710678118654752440)
-                         * cos((2.0 * x + 1.0) * u * 3.14159265358979323846 / 16.0);
 }
 
 static void idct_8x8(const s16 *in, s16 *out, int lo, int hi) {
-    double tmp[64];
-    int y, x, u, v;
-    for (y = 0; y < 8; y++)
-        for (x = 0; x < 8; x++) {
-            double s = 0.0;
-            for (u = 0; u < 8; u++) if (in[y * 8 + u]) s += idct_c[u][x] * in[y * 8 + u];
-            tmp[y * 8 + x] = s * 0.5;
+    enum { W1 = 2841, W2 = 2676, W3 = 2408, W5 = 1609, W6 = 1108, W7 = 565 };
+    int work[64];
+    int i, nonzero = 0;
+    for (i = 1; i < 64; i++) {
+        if (in[i]) { nonzero = 1; break; }
+    }
+    if (!nonzero) {
+        int dc = (in[0] + 4) >> 3;
+        s16 d;
+        if (dc < lo) dc = lo;
+        if (dc > hi) dc = hi;
+        d = (s16)dc;
+        for (i = 0; i < 64; i++) out[i] = d;
+        return;
+    }
+
+    for (i = 0; i < 8; i++) {
+        const s16 *r = in + i * 8;
+        int *w = work + i * 8;
+        if (!(r[1] | r[2] | r[3] | r[4] | r[5] | r[6] | r[7])) {
+            int dc = r[0] << 3;
+            w[0] = w[1] = w[2] = w[3] = w[4] = w[5] = w[6] = w[7] = dc;
+        } else {
+            int x0 = (r[0] << 11) + 128;
+            int x1 = r[4] << 11;
+            int x2 = r[6];
+            int x3 = r[2];
+            int x4 = r[1];
+            int x5 = r[7];
+            int x6 = r[5];
+            int x7 = r[3];
+            int x8;
+            x8 = W7 * (x4 + x5);
+            x4 = x8 + (W1 - W7) * x4;
+            x5 = x8 - (W1 + W7) * x5;
+            x8 = W3 * (x6 + x7);
+            x6 = x8 - (W3 - W5) * x6;
+            x7 = x8 - (W3 + W5) * x7;
+            x8 = x0 + x1; x0 -= x1;
+            x1 = W6 * (x3 + x2);
+            x2 = x1 - (W2 + W6) * x2;
+            x3 = x1 + (W2 - W6) * x3;
+            x1 = x4 + x6; x4 -= x6;
+            x6 = x5 + x7; x5 -= x7;
+            x7 = x8 + x3; x8 -= x3;
+            x3 = x0 + x2; x0 -= x2;
+            x2 = (181 * (x4 + x5) + 128) >> 8;
+            x4 = (181 * (x4 - x5) + 128) >> 8;
+            w[0] = (x7 + x1) >> 8;
+            w[1] = (x3 + x2) >> 8;
+            w[2] = (x0 + x4) >> 8;
+            w[3] = (x8 + x6) >> 8;
+            w[4] = (x8 - x6) >> 8;
+            w[5] = (x0 - x4) >> 8;
+            w[6] = (x3 - x2) >> 8;
+            w[7] = (x7 - x1) >> 8;
         }
-    for (x = 0; x < 8; x++)
-        for (y = 0; y < 8; y++) {
-            double s = 0.0;
-            int r;
-            for (v = 0; v < 8; v++) s += idct_c[v][y] * tmp[v * 8 + x];
-            s *= 0.5;
-            r = (int)(s < 0 ? s - 0.5 : s + 0.5);
-            if (r < lo) r = lo;
-            if (r > hi) r = hi;
-            out[y * 8 + x] = (s16)r;
+    }
+
+    for (i = 0; i < 8; i++) {
+        int *c = work + i;
+        if (!(c[8] | c[16] | c[24] | c[32] | c[40] | c[48] | c[56])) {
+            int dc = (c[0] + 32) >> 6;
+            s16 d;
+            if (dc < lo) dc = lo;
+            if (dc > hi) dc = hi;
+            d = (s16)dc;
+            out[i]      = d; out[i + 8]  = d; out[i + 16] = d; out[i + 24] = d;
+            out[i + 32] = d; out[i + 40] = d; out[i + 48] = d; out[i + 56] = d;
+        } else {
+            int x0 = (c[0] << 8) + 8192;
+            int x1 = c[32] << 8;
+            int x2 = c[48];
+            int x3 = c[16];
+            int x4 = c[8];
+            int x5 = c[56];
+            int x6 = c[40];
+            int x7 = c[24];
+            int x8;
+            int v;
+            x8 = W7 * (x4 + x5) + 4;
+            x4 = (x8 + (W1 - W7) * x4) >> 3;
+            x5 = (x8 - (W1 + W7) * x5) >> 3;
+            x8 = W3 * (x6 + x7) + 4;
+            x6 = (x8 - (W3 - W5) * x6) >> 3;
+            x7 = (x8 - (W3 + W5) * x7) >> 3;
+            x8 = x0 + x1; x0 -= x1;
+            x1 = W6 * (x3 + x2) + 4;
+            x2 = (x1 - (W2 + W6) * x2) >> 3;
+            x3 = (x1 + (W2 - W6) * x3) >> 3;
+            x1 = x4 + x6; x4 -= x6;
+            x6 = x5 + x7; x5 -= x7;
+            x7 = x8 + x3; x8 -= x3;
+            x3 = x0 + x2; x0 -= x2;
+            x2 = (181 * (x4 + x5) + 128) >> 8;
+            x4 = (181 * (x4 - x5) + 128) >> 8;
+            v = (x7 + x1) >> 14; out[i]      = (s16)(v < lo ? lo : v > hi ? hi : v);
+            v = (x3 + x2) >> 14; out[i + 8]  = (s16)(v < lo ? lo : v > hi ? hi : v);
+            v = (x0 + x4) >> 14; out[i + 16] = (s16)(v < lo ? lo : v > hi ? hi : v);
+            v = (x8 + x6) >> 14; out[i + 24] = (s16)(v < lo ? lo : v > hi ? hi : v);
+            v = (x8 - x6) >> 14; out[i + 32] = (s16)(v < lo ? lo : v > hi ? hi : v);
+            v = (x0 - x4) >> 14; out[i + 40] = (s16)(v < lo ? lo : v > hi ? hi : v);
+            v = (x3 - x2) >> 14; out[i + 48] = (s16)(v < lo ? lo : v > hi ? hi : v);
+            v = (x7 - x1) >> 14; out[i + 56] = (s16)(v < lo ? lo : v > hi ? hi : v);
         }
+    }
 }
 
 #define IPU_CTRL_RW  0x07FF0000u
@@ -500,6 +587,7 @@ static int decode_macroblock(s16 *y, s16 *cb, s16 *cr, int intra, u32 cbp,
         else memcpy(b == 4 ? cb : cr, blk, sizeof blk);
     }
     stat_mb++;
+    ps2_perf_note_ipu_mb(1u);
     return 1;
 }
 
@@ -733,23 +821,37 @@ static void cmd_csc(u32 opt) {
         return;
     }
     out_reset();
-    for (m = 0; m < mbc; m++) {
-        s16 y[256], cb[64], cr[64];
-        int i;
-        for (i = 0; i < 256; i++) y[i] = (s16)bit_get(8);
-        for (i = 0; i < 64; i++) cb[i] = (s16)bit_get(8);
-        for (i = 0; i < 64; i++) cr[i] = (s16)bit_get(8);
-        {   static int shown;
-            if (!shown) {
-                shown = 1;
-                ps2_log("ipu: csc in  y[0..7]=%d %d %d %d %d %d %d %d  "
-                        "cb[0..3]=%d %d %d %d  cr[0..3]=%d %d %d %d",
-                        y[0], y[1], y[2], y[3], y[4], y[5], y[6], y[7],
-                        cb[0], cb[1], cb[2], cb[3], cr[0], cr[1], cr[2], cr[3]);
-            }
+    if ((in_bit & 7u) == 0 && (in_bit >> 3) + mbc * 384u <= in_len) {
+        const u8 *src = in_buf + (in_bit >> 3);
+        for (m = 0; m < mbc; m++, src += 384u) {
+            s16 y[256], cb[64], cr[64];
+            int i;
+            for (i = 0; i < 256; i++) y[i] = (s16)src[i];
+            for (i = 0; i < 64; i++)  cb[i] = (s16)src[256u + i];
+            for (i = 0; i < 64; i++)  cr[i] = (s16)src[320u + i];
+            emit_rgb(y, cb, cr, ofm, dte, 0);
         }
-        emit_rgb(y, cb, cr, ofm, dte, 0);
+        in_bit += (u64)mbc * 384u * 8u;
+    } else {
+        for (m = 0; m < mbc; m++) {
+            s16 y[256], cb[64], cr[64];
+            int i;
+            for (i = 0; i < 256; i++) y[i] = (s16)bit_get(8);
+            for (i = 0; i < 64; i++) cb[i] = (s16)bit_get(8);
+            for (i = 0; i < 64; i++) cr[i] = (s16)bit_get(8);
+            {   static int shown;
+                if (!shown) {
+                    shown = 1;
+                    ps2_log("ipu: csc in  y[0..7]=%d %d %d %d %d %d %d %d  "
+                            "cb[0..3]=%d %d %d %d  cr[0..3]=%d %d %d %d",
+                            y[0], y[1], y[2], y[3], y[4], y[5], y[6], y[7],
+                            cb[0], cb[1], cb[2], cb[3], cr[0], cr[1], cr[2], cr[3]);
+                }
+            }
+            emit_rgb(y, cb, cr, ofm, dte, 0);
+        }
     }
+    if (mbc) ps2_perf_note_ipu_mb(mbc);
     in_compact();
 }
 
@@ -1002,9 +1104,15 @@ void ps2_ipu_write32(u32 a, u32 v) {
         if (v & (1u << 30)) {
             in_len = 0; in_bit = 0;
             out_reset();
+            ipu_ctrl = 0;
+            ipu_data = 0;
             ipu_scd = ipu_ecd = 0;
             ipu_cbp = 0;
             ipu_pending = 0;
+            ipu_pending_cmd = 0;
+            ipu_starved = 0;
+            ipu_need_qw = 0;
+            dc_pred[0] = dc_pred[1] = dc_pred[2] = 128;
             return;
         }
         ipu_ctrl = (ipu_ctrl & ~IPU_CTRL_RW) | (v & IPU_CTRL_RW);

@@ -234,6 +234,7 @@ static void sanitize(ps2_settings *s) {
     s->present_mode = clampi(s->present_mode, 0, 3);
     s->fps_limit = clampi(s->fps_limit, 0, 1000);
     s->show_fps = s->show_fps != 0;
+    s->perf_log = s->perf_log != 0;
     s->ui_scale = clampf(s->ui_scale, 0.5f, 3.0f);
     s->block_input_in_menu = s->block_input_in_menu != 0;
     for (int a = 0; a < PS2_ACT_COUNT; a++)
@@ -286,6 +287,7 @@ static const cfg_field fields[] = {
     FI("display", "present_mode", present_mode, "0 mailbox, 1 vsync (fifo), 2 immediate, 3 adaptive vsync"),
     FI("display", "fps_limit", fps_limit, "0 off"),
     FI("display", "show_fps", show_fps, "1 on"),
+    FI("display", "perf_log", perf_log, "1 auto-record per-second CPU/GPU perf JSON during missions/3D/FMV"),
     FF("display", "menu_scale", ui_scale, "0.5..3"),
     FI("input", "block_game_input_in_menu", block_input_in_menu, "1 on"),
     FF("analog", "deadzone", deadzone, "PCSX2 Analog Deadzone, both sticks, 0..1"),

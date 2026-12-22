@@ -26,6 +26,7 @@
 #include <unistd.h>
 #ifdef __ANDROID__
 #include <sys/resource.h>
+#include <sys/stat.h>
 #endif
 
 #ifdef __ANDROID__
@@ -51,6 +52,31 @@ int  g_redraw_pulses = 0;
 /* Synthetic DualShock 2 injection state (Render thread only after tick) */
 float  g_inj_val[PS2_ACT_COUNT];
 Uint64 g_inj_until_ms[PS2_ACT_COUNT];
+
+/* Automatic per-second mission/3D/FMV JSON performance logger */
+bool   g_manual_perf_active = false;
+FILE  *g_plog_fp = nullptr;
+long   g_plog_tail_pos = 0;
+char   g_plog_group[64];
+char   g_plog_state[64];
+char   g_plog_file[160];
+char   g_plog_path[1280];
+int    g_plog_samples = 0;
+Uint64 g_plog_last_sample_ms = 0;
+Uint64 g_plog_idle_since_ms = 0;
+double g_plog_prev_cpu_u = 0.0;
+double g_plog_prev_cpu_s = 0.0;
+u32    g_plog_prev_jit_blks = 0;
+u64    g_plog_prev_ipu_mbs = 0;
+double g_plog_min_fps = 1e9;
+double g_plog_max_fps = 0.0;
+double g_plog_sum_fps = 0.0;
+int    g_plog_sub20_s = 0;
+double g_plog_sum_gpu_ms = 0.0;
+double g_plog_max_gpu_ms = 0.0;
+double g_plog_sum_ee_fields = 0.0;
+u64    g_plog_total_dropped = 0;
+u64    g_plog_total_vu_runs = 0;
 
 const char *mode_name(ps2_ui_mode m) {
     switch (m) {
@@ -435,6 +461,255 @@ void write_perf_json(char *out, int cap, const char *state_label) {
 #endif
 }
 
+void perf_auto_close(bool disable_counters) {
+    if (!g_plog_fp) return;
+    if (g_plog_samples == 0) {
+        std::fclose(g_plog_fp);
+        if (g_plog_path[0]) std::remove(g_plog_path);
+    } else {
+        double avg_fps = g_plog_sum_fps / (double)g_plog_samples;
+        double min_fps = g_plog_min_fps;
+        double avg_gpu = g_plog_sum_gpu_ms / (double)g_plog_samples;
+        double avg_ee  = g_plog_sum_ee_fields / (double)g_plog_samples;
+        std::fseek(g_plog_fp, g_plog_tail_pos, SEEK_SET);
+        std::fprintf(g_plog_fp,
+            "\n],\"summary\":{\"samples_s\":%d,\"avg_fps\":%.2f,\"min_fps\":%.2f,\"max_fps\":%.2f,"
+            "\"sub20_fps_s\":%d,\"avg_gpu_ms\":%.3f,\"max_gpu_ms\":%.3f,"
+            "\"avg_ee_fields_s\":%.2f,\"total_dropped\":%llu,\"total_vu_runs\":%llu}}\n",
+            g_plog_samples, avg_fps, min_fps, g_plog_max_fps, g_plog_sub20_s,
+            avg_gpu, g_plog_max_gpu_ms, avg_ee,
+            (unsigned long long)g_plog_total_dropped,
+            (unsigned long long)g_plog_total_vu_runs);
+        std::fflush(g_plog_fp);
+        std::fclose(g_plog_fp);
+        ps2_log("perf-log: saved %s (%d samples, avg_fps=%.1f, min_fps=%.1f, sub20_s=%d, avg_ee=%.1f fields/s)",
+                g_plog_file, g_plog_samples, avg_fps, min_fps, g_plog_sub20_s, avg_ee);
+    }
+    g_plog_fp = nullptr;
+    g_plog_tail_pos = 0;
+    g_plog_group[0] = 0;
+    g_plog_state[0] = 0;
+    g_plog_file[0] = 0;
+    g_plog_path[0] = 0;
+    g_plog_samples = 0;
+    g_plog_idle_since_ms = 0;
+    if (disable_counters && !g_manual_perf_active) {
+        ps2_gfxq_perf_set(0, 0);
+        ps2_vk_perf_set(0, 0);
+    }
+}
+
+void perf_auto_open(const char *group, const char *state_name,
+                    const ps2_game_state_t &gs, Uint64 now_ms) {
+#ifdef __ANDROID__
+    char dir[1152];
+    std::snprintf(dir, sizeof(dir), "%s/perf_logs", ps2_android_external_dir());
+    mkdir(dir, 0755);
+
+    time_t tt = time(nullptr);
+    struct tm tmv;
+    localtime_r(&tt, &tmv);
+    char ts_file[32], ts_iso[32];
+    std::snprintf(ts_file, sizeof(ts_file), "%04d%02d%02d_%02d%02d%02d",
+                  tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
+                  tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+    std::snprintf(ts_iso, sizeof(ts_iso), "%04d-%02d-%02dT%02d:%02d:%02d",
+                  tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
+                  tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+
+    std::snprintf(g_plog_file, sizeof(g_plog_file), "%s_%s.json", group, ts_file);
+    std::snprintf(g_plog_path, sizeof(g_plog_path), "%s/%s", dir, g_plog_file);
+
+    FILE *fp = std::fopen(g_plog_path, "w");
+    if (!fp) {
+        ps2_log("perf-log: failed to open %s", g_plog_path);
+        return;
+    }
+
+    ps2_vk_perf_t vk;
+    ps2_vk_perf_snapshot(&vk);
+    proc_mem_info mem;
+    read_proc_mem(&mem);
+    u32 jit_blks = 0;
+#ifdef PS2_CLEANROOM
+    int jit_on = 0, jit_hit = 0;
+    u32 jit_kb = 0;
+    ps2_arm64_jit_stats(&jit_on, &jit_blks, &jit_kb, &jit_hit);
+#endif
+
+    char gpu_esc[256];
+    size_t gp = 0;
+    gpu_esc[0] = 0;
+    json_append_escaped(gpu_esc, sizeof(gpu_esc), &gp, vk.gpu_name);
+
+    std::fprintf(fp,
+        "{\"version\":\"0.2.0-alpha\",\"group\":\"%s\",\"state\":\"%s\","
+        "\"scene_major\":%u,\"scene_minor\":%u,\"started_at\":\"%s\","
+        "\"gpu\":\"%s\",\"rt_scale\":%d,\"swap_w\":%u,\"swap_h\":%u,"
+        "\"dual_src_blend\":%d,\"samples\":[\n",
+        group, state_name, gs.scene_major, gs.scene_minor, ts_iso,
+        gpu_esc, vk.rt_scale, vk.swap_w, vk.swap_h, vk.dual_src_blend_ok);
+    g_plog_tail_pos = std::ftell(fp);
+    std::fputs("]}\n", fp);
+    std::fflush(fp);
+
+    g_plog_fp = fp;
+    std::snprintf(g_plog_group, sizeof(g_plog_group), "%s", group);
+    std::snprintf(g_plog_state, sizeof(g_plog_state), "%s", state_name);
+    g_plog_samples = 0;
+    g_plog_last_sample_ms = now_ms;
+    g_plog_idle_since_ms = 0;
+    g_plog_prev_cpu_u = mem.cpu_user_s;
+    g_plog_prev_cpu_s = mem.cpu_sys_s;
+    g_plog_prev_jit_blks = jit_blks;
+    g_plog_prev_ipu_mbs = gs.ipu_mbs;
+    g_plog_min_fps = 1e9;
+    g_plog_max_fps = 0.0;
+    g_plog_sum_fps = 0.0;
+    g_plog_sub20_s = 0;
+    g_plog_sum_gpu_ms = 0.0;
+    g_plog_max_gpu_ms = 0.0;
+    g_plog_sum_ee_fields = 0.0;
+    g_plog_total_dropped = 0;
+    g_plog_total_vu_runs = 0;
+
+    ps2_vk_perf_set(1, 1);
+    ps2_gfxq_perf_set(1, 1);
+    ps2_log("perf-log: started %s (%s)", g_plog_file, state_name);
+#else
+    (void)group; (void)state_name; (void)gs; (void)now_ms;
+#endif
+}
+
+void perf_auto_sample(const ps2_game_state_t &gs, const char *state_name, Uint64 now_ms) {
+    if (!g_plog_fp) return;
+    double dt_s = (double)(now_ms - g_plog_last_sample_ms) / 1000.0;
+    if (dt_s < 0.25) return;
+    g_plog_last_sample_ms = now_ms;
+
+    ps2_vk_perf_t vk;
+    ps2_gfxq_perf_t gq;
+    proc_mem_info mem;
+    ps2_vk_perf_snapshot(&vk);
+    ps2_gfxq_perf_snapshot(&gq);
+    read_proc_mem(&mem);
+    ps2_vk_perf_set(1, 1);
+    ps2_gfxq_perf_set(1, 1);
+
+    int jit_on = 0, jit_hit = 0;
+    u32 jit_blks = 0, jit_kb = 0;
+#ifdef PS2_CLEANROOM
+    ps2_arm64_jit_stats(&jit_on, &jit_blks, &jit_kb, &jit_hit);
+#endif
+    u32 jit_new = jit_blks >= g_plog_prev_jit_blks ? (jit_blks - g_plog_prev_jit_blks) : 0u;
+    g_plog_prev_jit_blks = jit_blks;
+
+    u64 ipu_delta = gs.ipu_mbs >= g_plog_prev_ipu_mbs ? (gs.ipu_mbs - g_plog_prev_ipu_mbs) : 0u;
+    g_plog_prev_ipu_mbs = gs.ipu_mbs;
+    double ipu_mb_s = (double)ipu_delta / dt_s;
+
+    double cpu_u_pct = 100.0 * std::max(0.0, mem.cpu_user_s - g_plog_prev_cpu_u) / dt_s;
+    double cpu_s_pct = 100.0 * std::max(0.0, mem.cpu_sys_s - g_plog_prev_cpu_s) / dt_s;
+    g_plog_prev_cpu_u = mem.cpu_user_s;
+    g_plog_prev_cpu_s = mem.cpu_sys_s;
+
+    double wall_s = vk.wall_s > 0.0 ? vk.wall_s : dt_s;
+    double fps = (wall_s > 0.0 && vk.submitted > 0) ? ((double)vk.submitted / wall_s) : 0.0;
+    double ee_fields_s = (wall_s > 0.0) ? ((double)gq.fields / wall_s) : 0.0;
+    double ee_rt_pct = (gq.fields + gq.dropped > 0)
+        ? (100.0 * (double)gq.fields / (double)(gq.fields + gq.dropped)) : 0.0;
+    double nf = vk.frames > 0 ? (double)vk.frames : 1.0;
+
+    if (fps < g_plog_min_fps) g_plog_min_fps = fps;
+    if (fps > g_plog_max_fps) g_plog_max_fps = fps;
+    g_plog_sum_fps += fps;
+    if (fps > 0.0 && fps < 20.0) g_plog_sub20_s++;
+    g_plog_sum_gpu_ms += vk.gpu_avg_ms;
+    if (vk.gpu_avg_ms > g_plog_max_gpu_ms) g_plog_max_gpu_ms = vk.gpu_avg_ms;
+    g_plog_sum_ee_fields += ee_fields_s;
+    g_plog_total_dropped += gq.dropped;
+    g_plog_total_vu_runs += gq.vu_runs;
+
+    std::snprintf(g_plog_state, sizeof(g_plog_state), "%s", state_name);
+
+    std::fseek(g_plog_fp, g_plog_tail_pos, SEEK_SET);
+    std::fprintf(g_plog_fp,
+        "%s{\"t\":%d,\"state\":\"%s\",\"fps\":%.2f,\"over_16ms\":%llu,"
+        "\"host_rec_ms\":%.3f,\"host_acq_ms\":%.3f,\"host_pres_ms\":%.3f,\"host_tot_ms\":%.3f,"
+        "\"gpu_avg_ms\":%.3f,\"gpu_scene_ms\":%.3f,\"gpu_up_ms\":%.3f,\"gpu_max_ms\":%.3f,"
+        "\"ee_fields_s\":%.2f,\"ee_rt_pct\":%.1f,\"dropped\":%llu,"
+        "\"wait_field_ms\":%.2f,\"wait_ring_ms\":%.2f,\"ring_peak_kb\":%.1f,"
+        "\"cpu_user_pct\":%.1f,\"cpu_sys_pct\":%.1f,"
+        "\"jit_on\":%d,\"jit_blks\":%u,\"jit_new\":%u,\"jit_kb\":%u,"
+        "\"vu_runs\":%llu,\"ipu_mb_s\":%.1f,"
+        "\"draws_f\":%.1f,\"mesh_f\":%.1f,\"rp_f\":%.1f,\"self_f\":%.1f,\"snap_f\":%.1f,\"upl_f\":%.1f,"
+        "\"tex_cnt\":%u,\"tex_mb\":%.2f,\"rss_mb\":%.1f}",
+        g_plog_samples ? ",\n" : "",
+        g_plog_samples + 1, state_name, fps, (unsigned long long)vk.over_16ms,
+        vk.host_avg_ms[2], vk.host_avg_ms[1], vk.host_avg_ms[4], vk.host_avg_ms[5],
+        vk.gpu_avg_ms, vk.gpu_scene_ms, vk.gpu_upscale_ms, vk.gpu_max_ms,
+        ee_fields_s, ee_rt_pct, (unsigned long long)gq.dropped,
+        gq.ee_wait_field_ms, gq.ee_wait_ring_ms, (double)gq.ring_peak_bytes / 1024.0,
+        cpu_u_pct, cpu_s_pct,
+        jit_on, jit_blks, jit_new, jit_kb,
+        (unsigned long long)gq.vu_runs, ipu_mb_s,
+        (double)vk.draws / nf, (double)vk.mesh_draws / nf, (double)vk.rp_begins / nf,
+        (double)vk.selfreads / nf, (double)vk.snap_copies / nf, (double)vk.uploads / nf,
+        vk.tex_count, (double)vk.tex_bytes / (1024.0 * 1024.0), mem.rss_mb);
+    g_plog_tail_pos = std::ftell(g_plog_fp);
+    std::fputs("\n]}\n", g_plog_fp);
+    std::fflush(g_plog_fp);
+    g_plog_samples++;
+}
+
+void perf_auto_logger_tick(Uint64 now_ms) {
+    if (!ps2_cfg.perf_log || g_manual_perf_active || ps2_android_waiting_for_disc()) {
+        if (g_plog_fp) perf_auto_close(true);
+        return;
+    }
+
+    ps2_game_state_t gs;
+    ps2_perf_get_game_state(&gs);
+    u64 cur_field = ps2_kernel_vblank_count();
+
+    bool in_mission = (gs.mission_render_field > 0 && cur_field <= gs.mission_render_field + 45u);
+    bool in_fmv     = (!in_mission && gs.ipu_field > 0 && cur_field <= gs.ipu_field + 45u);
+    bool in_3d      = (!in_mission && !in_fmv && gs.rn3d_field > 0 && cur_field <= gs.rn3d_field + 45u);
+
+    char group[64] = {0};
+    char state_name[64] = {0};
+    if (in_mission) {
+        std::snprintf(group, sizeof(group), "MISSION_S%u", gs.scene_major);
+        std::snprintf(state_name, sizeof(state_name), "MISSION_S%u_%u", gs.scene_major, gs.scene_minor);
+    } else if (in_fmv) {
+        std::snprintf(group, sizeof(group), "FMV_S%u", gs.scene_major);
+        std::snprintf(state_name, sizeof(state_name), "FMV_S%u_%u", gs.scene_major, gs.scene_minor);
+    } else if (in_3d) {
+        std::snprintf(group, sizeof(group), "SCENE3D_S%u", gs.scene_major);
+        std::snprintf(state_name, sizeof(state_name), "SCENE3D_S%u_%u", gs.scene_major, gs.scene_minor);
+    }
+
+    if (!group[0]) {
+        if (g_plog_fp) {
+            if (!g_plog_idle_since_ms) g_plog_idle_since_ms = now_ms;
+            if (now_ms - g_plog_idle_since_ms >= 2000u)
+                perf_auto_close(true);
+        }
+        return;
+    }
+
+    g_plog_idle_since_ms = 0;
+    if (!g_plog_fp || std::strcmp(g_plog_group, group) != 0) {
+        if (g_plog_fp) perf_auto_close(false);
+        perf_auto_open(group, state_name, gs, now_ms);
+        return;
+    }
+
+    if (now_ms - g_plog_last_sample_ms >= 1000u) {
+        perf_auto_sample(gs, state_name, now_ms);
+    }
+}
+
 } /* namespace */
 
 int ps2_agent_exec_command(const char *raw_cmd, char *out_json, int out_cap) {
@@ -718,6 +993,8 @@ int ps2_agent_exec_command(const char *raw_cmd, char *out_json, int out_cap) {
     }
 
     if (std::strcmp(cmd, "perf start") == 0 || std::strcmp(cmd, "perf start phases") == 0) {
+        if (g_plog_fp) perf_auto_close(false);
+        g_manual_perf_active = true;
         ps2_phase_set(1, 1);
         ps2_gfxq_perf_set(1, 1);
         ps2_vk_perf_set(1, 1);
@@ -725,6 +1002,8 @@ int ps2_agent_exec_command(const char *raw_cmd, char *out_json, int out_cap) {
         return 1;
     }
     if (std::strcmp(cmd, "perf start nophases") == 0) {
+        if (g_plog_fp) perf_auto_close(false);
+        g_manual_perf_active = true;
         ps2_phase_set(0, 1);
         ps2_gfxq_perf_set(1, 1);
         ps2_vk_perf_set(1, 1);
@@ -740,6 +1019,32 @@ int ps2_agent_exec_command(const char *raw_cmd, char *out_json, int out_cap) {
         ps2_phase_set(0, 0);
         ps2_gfxq_perf_set(0, 0);
         ps2_vk_perf_set(0, 0);
+        g_manual_perf_active = false;
+        return 1;
+    }
+    if (std::strcmp(cmd, "perflog on") == 0) {
+        ps2_cfg.perf_log = 1;
+        ps2_settings_save();
+        std::snprintf(out_json, (size_t)out_cap, "{\"ok\":true,\"perf_log\":true}");
+        return 1;
+    }
+    if (std::strcmp(cmd, "perflog off") == 0) {
+        ps2_cfg.perf_log = 0;
+        ps2_settings_save();
+        if (g_plog_fp) perf_auto_close(true);
+        std::snprintf(out_json, (size_t)out_cap, "{\"ok\":true,\"perf_log\":false}");
+        return 1;
+    }
+    if (std::strcmp(cmd, "perflog status") == 0) {
+        char fesc[320];
+        size_t fp = 0;
+        fesc[0] = 0;
+        json_append_escaped(fesc, sizeof(fesc), &fp, g_plog_file);
+        std::snprintf(out_json, (size_t)out_cap,
+            "{\"ok\":true,\"perf_log\":%s,\"recording\":%s,\"state\":\"%s\",\"samples\":%d,\"file\":\"%s\"}",
+            ps2_cfg.perf_log ? "true" : "false",
+            g_plog_fp ? "true" : "false",
+            g_plog_state, g_plog_samples, fesc);
         return 1;
     }
 
@@ -757,6 +1062,7 @@ void ps2_agent_tick(void) {
     ps2_ui_mobile_poll_hot_files();
 
     Uint64 now = SDL_GetTicks();
+    perf_auto_logger_tick(now);
     for (int i = 0; i < PS2_ACT_COUNT; i++) {
         if (g_inj_until_ms[i] != 0 && now >= g_inj_until_ms[i]) {
             g_inj_val[i] = 0.0f;
@@ -785,6 +1091,7 @@ void ps2_agent_tick(void) {
 void ps2_agent_apply_pad(float value[PS2_ACT_COUNT]) {
     if (!value) return;
     Uint64 now = SDL_GetTicks();
+    perf_auto_logger_tick(now);
     for (int i = 0; i < PS2_ACT_COUNT; i++) {
         if (g_inj_until_ms[i] != 0 && now < g_inj_until_ms[i]) {
             if (g_inj_val[i] > value[i]) value[i] = g_inj_val[i];
@@ -794,6 +1101,7 @@ void ps2_agent_apply_pad(float value[PS2_ACT_COUNT]) {
 
 int ps2_agent_has_pad_override(void) {
     Uint64 now = SDL_GetTicks();
+    perf_auto_logger_tick(now);
     for (int i = 0; i < PS2_ACT_COUNT; i++) {
         if (g_inj_until_ms[i] != 0 && now < g_inj_until_ms[i] && g_inj_val[i] > 0.0f) {
             return 1;
@@ -808,6 +1116,16 @@ int ps2_agent_needs_redraw(void) {
         return 1;
     }
     return 0;
+}
+
+void ps2_agent_perf_log_status(int *recording, char *state_buf, int state_cap,
+                               int *seconds_logged, char *file_buf, int file_cap) {
+    if (recording) *recording = g_plog_fp ? 1 : 0;
+    if (seconds_logged) *seconds_logged = g_plog_samples;
+    if (state_buf && state_cap > 0)
+        std::snprintf(state_buf, (size_t)state_cap, "%s", g_plog_state);
+    if (file_buf && file_cap > 0)
+        std::snprintf(file_buf, (size_t)file_cap, "%s", g_plog_file);
 }
 
 #ifdef __ANDROID__

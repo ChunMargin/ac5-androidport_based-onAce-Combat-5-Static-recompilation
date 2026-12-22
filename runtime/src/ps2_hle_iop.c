@@ -1,6 +1,7 @@
 #include "ps2_runtime.h"
 #include "ps2_hle.h"
 #include "ps2_vfs.h"
+#include "ps2_perf.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -786,6 +787,7 @@ void hook_scene(ps2_ctx *ctx) {
     }
     u32 major = ps2_r8(obj + 8), minor = ps2_r8(obj + 9);
     u32 key = (major << 8) | minor;
+    if (obj && obj != ps2_r32(0x004459ACu)) ps2_perf_note_scene(key);
     unsigned scene_slot;
     for (scene_slot=0;scene_slot<16;scene_slot++)
         if (!last[scene_slot].obj || last[scene_slot].obj == obj) break;
@@ -816,6 +818,11 @@ void hook_scene(ps2_ctx *ctx) {
 void hook_scene_next(ps2_ctx *ctx) {
     u32 obj = ps2_arg(ctx, 0);
     ps2_log("scene: transition from %u.%u", ps2_r8(obj + 8), ps2_r8(obj + 9));
+}
+
+void hook_mission_render(ps2_ctx *ctx) {
+    (void)ctx;
+    ps2_perf_note_mission_render();
 }
 
 #define NUSNDSTR_SID 0x81000201u

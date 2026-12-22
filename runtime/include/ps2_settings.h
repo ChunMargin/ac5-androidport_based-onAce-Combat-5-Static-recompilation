@@ -59,6 +59,7 @@ typedef struct ps2_settings {
     int   present_mode;
     int   fps_limit;
     int   show_fps;
+    int   perf_log;
     float ui_scale;
     int   block_input_in_menu;
     int   key[PS2_ACT_COUNT][PS2_BIND_SLOTS];

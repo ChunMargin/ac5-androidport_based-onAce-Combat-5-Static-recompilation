@@ -1,4 +1,5 @@
 #include "rn_vp_int.h"
+#include "ps2_perf.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -322,6 +323,7 @@ int rn_vp_run(ps2_vu *vu, u32 start) {
         if ((start & (vu->micro_size - 8u)) == 0u) p->declined_init++;
         return 0;
     }
+    ps2_perf_note_rn3d();
     memcpy(x.vf, vu->vf, sizeof x.vf);
     memcpy(x.vi, vu->vi, sizeof x.vi);
     x.top = vu->top;

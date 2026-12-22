@@ -148,7 +148,15 @@ else()
                               COMPILE_OPTIONS "${GEN_COMPILE_OPTIONS}")
 endif()
 
-set(HOT_SOURCES runtime/src/ps2_vu.c runtime/src/ps2_gs.c runtime/src/ps2_hw.c)
+set(HOT_SOURCES
+    runtime/src/ps2_vu.c
+    runtime/src/ps2_gs.c
+    runtime/src/ps2_hw.c
+    runtime/src/ps2_ipu.c
+    runtime/src/ps2_video.c
+    runtime/src/ps2_gfxq.c
+    runtime/src/ps2_spu2.c
+    runtime/src/ps2_nustream.c)
 set_source_files_properties(${HOT_SOURCES} PROPERTIES COMPILE_OPTIONS "-O3")
 
 if(ANDROID)

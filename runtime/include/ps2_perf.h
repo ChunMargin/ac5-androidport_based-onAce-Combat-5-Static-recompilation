@@ -85,6 +85,22 @@ uint64_t ps2_kernel_vblank_missed(void);
 void ps2_gfxq_perf_set(int on, int reset);
 void ps2_gfxq_perf_snapshot(ps2_gfxq_perf_t *out);
 
+typedef struct {
+    uint32_t scene_major;
+    uint32_t scene_minor;
+    uint64_t mission_render_field;
+    uint64_t rn3d_field;
+    uint64_t ipu_field;
+    uint64_t ipu_mbs;
+} ps2_game_state_t;
+
+void ps2_perf_note_scene(uint32_t screen_key);
+void ps2_perf_note_mission_render(void);
+void ps2_perf_note_rn3d(void);
+void ps2_perf_note_ipu_mb(uint32_t count);
+void ps2_perf_get_game_state(ps2_game_state_t *out);
+int  ps2_perf_ipu_active(void);
+
 void ps2_vk_perf_set(int on, int reset);
 void ps2_vk_perf_snapshot(ps2_vk_perf_t *out);
 void ps2_vk_set_bench_mode(int mode);

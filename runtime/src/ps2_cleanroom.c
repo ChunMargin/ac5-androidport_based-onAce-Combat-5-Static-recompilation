@@ -92,6 +92,7 @@ void hle_sceSifWriteBackDCache(ps2_ctx *ctx);
 void hle_sceVibGetProfile(ps2_ctx *ctx);
 void hle_write(ps2_ctx *ctx);
 
+void hook_mission_render(ps2_ctx *ctx);
 void hook_radio_queue(ps2_ctx *ctx);
 void hook_radio_request(ps2_ctx *ctx);
 void hook_radio_select(ps2_ctx *ctx);
@@ -178,7 +179,8 @@ static const ps2_cleanroom_binding k_cleanroom_overrides[73] = {
     { 0x0033F938u, hle_sceCdMmode },
 };
 
-static const ps2_cleanroom_binding k_cleanroom_hooks[9] = {
+static const ps2_cleanroom_binding k_cleanroom_hooks[10] = {
+    { 0x00160698u, hook_mission_render },
     { 0x002E6068u, hook_radio_queue },
     { 0x002E6F50u, hook_radio_request },
     { 0x002E7B70u, hook_radio_select },
@@ -192,6 +194,7 @@ static const ps2_cleanroom_binding k_cleanroom_hooks[9] = {
 
 /* Sorted symbol table for clean-room trace and diagnostics */
 const ps2_symbol ps2_symbols[] = {
+    { 0x00160698u, "hook_mission_render" },
     { 0x002E6068u, "hook_radio_queue" },
     { 0x002E6F50u, "hook_radio_request" },
     { 0x002E7B70u, "hook_radio_select" },

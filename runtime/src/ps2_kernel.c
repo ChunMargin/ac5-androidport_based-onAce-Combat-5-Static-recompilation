@@ -872,13 +872,16 @@ void ps2_syscall(ps2_ctx *ctx) {
         intc_h[i].used = 0;
         RET(0); return;
     }
-    case 18:
-        ps2_log("dmac: AddDmacHandler(ch=%d, handler=%08X, next=%d) at field %llu",
-                (int)A0, (u32)A1, (int)A2,
-                (unsigned long long)ps2_kernel_vblank_count());
+    case 18: {
+        static u32 dmac_add_log;
+        if (ps2_verbose || dmac_add_log++ < 16u)
+            ps2_log("dmac: AddDmacHandler(ch=%d, handler=%08X, next=%d) at field %llu",
+                    (int)A0, (u32)A1, (int)A2,
+                    (unsigned long long)ps2_kernel_vblank_count());
         { int h = add_handler(dmac_h, (int)A0, A1, A3, (u32)ctx->r[28].ud[0]);
           dmac_mask_rebuild(); RET(h); }
              return;
+    }
     case 19: {
         int i = (int)A1;
         if (i < 0 || i >= PS2_MAX_HANDLER || !dmac_h[i].used || dmac_h[i].cause != (int)A0) { RET(-1); return; }
@@ -888,10 +891,13 @@ void ps2_syscall(ps2_ctx *ctx) {
     }
     case 20: case 26: case 92: intc_enabled |= 1u << (A0 & 31); RET(1); return;
     case 21: case 27: case 93: intc_enabled &= ~(1u << (A0 & 31)); RET(1); return;
-    case 22: case 28: case 94:
-        ps2_log("dmac: EnableDmac(ch=%d) at field %llu", (int)A0,
-                (unsigned long long)ps2_kernel_vblank_count());
+    case 22: case 28: case 94: {
+        static u32 dmac_en_log;
+        if (ps2_verbose || dmac_en_log++ < 16u)
+            ps2_log("dmac: EnableDmac(ch=%d) at field %llu", (int)A0,
+                    (unsigned long long)ps2_kernel_vblank_count());
         dmac_enabled |= 1u << (A0 & 31); RET(1); return;
+    }
     case 23: case 29: case 95: dmac_enabled &= ~(1u << (A0 & 31)); RET(1); return;
 
     case 100: case 101: RET(0); return;

@@ -539,3 +539,47 @@ void ps2_gfxq_intent(const u8 *rec, u32 len) {
       memcpy(r + 5, rec, len);
       q_commit(5u + len); }
 }
+
+static uint32_t g_perf_scene_key;
+static uint64_t g_perf_mission_field;
+static uint64_t g_perf_rn3d_field;
+static uint64_t g_perf_ipu_field;
+static uint64_t g_perf_ipu_mbs;
+
+extern u64 ps2_kernel_vblank_count(void);
+
+void ps2_perf_note_scene(uint32_t screen_key) {
+    __atomic_store_n(&g_perf_scene_key, screen_key, __ATOMIC_RELAXED);
+}
+
+void ps2_perf_note_mission_render(void) {
+    __atomic_store_n(&g_perf_mission_field, ps2_kernel_vblank_count(), __ATOMIC_RELAXED);
+}
+
+void ps2_perf_note_rn3d(void) {
+    __atomic_store_n(&g_perf_rn3d_field, ps2_kernel_vblank_count(), __ATOMIC_RELAXED);
+}
+
+void ps2_perf_note_ipu_mb(uint32_t count) {
+    if (!count) return;
+    __atomic_fetch_add(&g_perf_ipu_mbs, (uint64_t)count, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_perf_ipu_field, ps2_kernel_vblank_count(), __ATOMIC_RELAXED);
+}
+
+void ps2_perf_get_game_state(ps2_game_state_t *out) {
+    if (!out) return;
+    uint32_t sk = __atomic_load_n(&g_perf_scene_key, __ATOMIC_RELAXED);
+    out->scene_major = (sk >> 8) & 0xFFu;
+    out->scene_minor = sk & 0xFFu;
+    out->mission_render_field = __atomic_load_n(&g_perf_mission_field, __ATOMIC_RELAXED);
+    out->rn3d_field = __atomic_load_n(&g_perf_rn3d_field, __ATOMIC_RELAXED);
+    out->ipu_field = __atomic_load_n(&g_perf_ipu_field, __ATOMIC_RELAXED);
+    out->ipu_mbs = __atomic_load_n(&g_perf_ipu_mbs, __ATOMIC_RELAXED);
+}
+
+int ps2_perf_ipu_active(void) {
+    uint64_t ipu_f = __atomic_load_n(&g_perf_ipu_field, __ATOMIC_RELAXED);
+    if (!ipu_f) return 0;
+    uint64_t now_f = ps2_kernel_vblank_count();
+    return now_f <= ipu_f + 20u ? 1 : 0;
+}

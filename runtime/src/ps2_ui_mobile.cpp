@@ -3,6 +3,7 @@
 #include "ps2_ui_internal.h"
 #include "ps2_settings.h"
 #include "ps2_android.h"
+#include "ps2_android_agent.h"
 #include "ps2_touch.h"
 
 #include "imgui.h"
@@ -342,6 +343,25 @@ void mobile_tab_quick(const ps2_ui_viewport &vp) {
         ps2_cfg.show_fps = fps;
         ps2_ui_shared_changed(0);
     }
+    bool plog = ps2_cfg.perf_log != 0;
+    if (ImGui::Checkbox("Auto-Record Perf Log (JSON)", &plog)) {
+        ps2_cfg.perf_log = plog;
+        ps2_ui_shared_changed(0);
+    }
+    {
+        int rec = 0, secs = 0;
+        char st_buf[64] = {0}, fn_buf[160] = {0};
+        ps2_agent_perf_log_status(&rec, st_buf, (int)sizeof(st_buf), &secs, fn_buf, (int)sizeof(fn_buf));
+        if (rec) {
+            char msg[260];
+            std::snprintf(msg, sizeof(msg), "Recording %s (%ds) -> perf_logs/%s", st_buf, secs, fn_buf);
+            mobile_hint(msg);
+        } else if (plog) {
+            mobile_hint("Armed: auto-logs per-second CPU/GPU JSON on mission/3D/FMV entry -> perf_logs/");
+        } else {
+            mobile_hint("Saves per-second CPU, JIT & Vulkan GPU JSON logs to perf_logs/STATE_DATE.json");
+        }
+    }
     bool touch_on = ps2_touch_enabled() != 0;
     if (ImGui::Checkbox("On-Screen Touch Controls", &touch_on)) {
         ps2_touch_set_enabled(touch_on ? 1 : 0);
@@ -404,6 +424,22 @@ void mobile_tab_display() {
     ps2_ui_shared_present_controls();
     bool fps = ps2_cfg.show_fps != 0;
     if (ImGui::Checkbox("Show FPS Counter", &fps)) { ps2_cfg.show_fps = fps; ps2_ui_shared_changed(0); }
+    bool plog = ps2_cfg.perf_log != 0;
+    if (ImGui::Checkbox("Auto-Record Perf Log (JSON)", &plog)) { ps2_cfg.perf_log = plog; ps2_ui_shared_changed(0); }
+    {
+        int rec = 0, secs = 0;
+        char st_buf[64] = {0}, fn_buf[160] = {0};
+        ps2_agent_perf_log_status(&rec, st_buf, (int)sizeof(st_buf), &secs, fn_buf, (int)sizeof(fn_buf));
+        if (rec) {
+            char msg[260];
+            std::snprintf(msg, sizeof(msg), "Recording %s (%ds) -> perf_logs/%s", st_buf, secs, fn_buf);
+            mobile_hint(msg);
+        } else if (plog) {
+            mobile_hint("Armed: auto-logs per-second CPU/GPU JSON on mission/3D/FMV entry -> perf_logs/");
+        } else {
+            mobile_hint("Saves per-second CPU, JIT & Vulkan GPU JSON logs to perf_logs/STATE_DATE.json");
+        }
+    }
     ImGui::TextUnformatted("Menu Text Scale");
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::SliderFloat("##ui_scale", &ps2_cfg.ui_scale, 0.75f, 1.85f, "%.2fx")) ps2_ui_shared_changed(0);

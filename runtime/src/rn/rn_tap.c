@@ -3,6 +3,7 @@
 #include "ps2_gfxq.h"
 #include "ps2_capture.h"
 #include "rn_int.h"
+#include "ps2_perf.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +19,7 @@ int rn_taps_on;
 #define F_OT_LINK    0x00320648u
 #define F_DC_FLUSH   0x003265E8u
 #define F_SCENE_DISPATCH 0x0031CF00u
+#define F_MISSION_RENDER 0x00160698u
 #define A_DRAWCTRL_PTR   0x004459A8u
 #define A_SCENE_ROOT_PTR 0x004459ACu
 
@@ -260,8 +262,17 @@ static u32 screen_key;
 static int tap_scene(ps2_ctx *ctx, void *u) {
     u32 obj = ps2_arg(ctx, 0);
     (void)u;
-    if (obj && obj != ps2_r32(A_SCENE_ROOT_PTR))
+    if (obj && obj != ps2_r32(A_SCENE_ROOT_PTR)) {
         screen_key = ((u32)ps2_r8(obj + 8u) << 8) | ps2_r8(obj + 9u);
+        ps2_perf_note_scene(screen_key);
+    }
+    return 0;
+}
+
+static int tap_mission_render(ps2_ctx *ctx, void *u) {
+    (void)ctx;
+    (void)u;
+    ps2_perf_note_mission_render();
     return 0;
 }
 
@@ -415,6 +426,9 @@ void rn_init(void) {
         || ps2_hook_before(F_SCENE_DISPATCH, tap_scene, NULL, 100, "rn-taps") < 0) {
         ps2_log("rn: the hook layer refused a tap; render taps are off");
         return;
+    }
+    if (ps2_hook_before(F_MISSION_RENDER, tap_mission_render, NULL, 100, "rn-taps") < 0) {
+        ps2_log("rn: warning -- mission_Render hook (0x00160698) unavailable; perf-log mission tag disabled");
     }
     for (uintptr_t i = 0; i < N_2D; i++)
         if (ps2_hook_before(fn_2d[i].addr, tap_2d, (void *)i, 100, "rn-taps") < 0) {

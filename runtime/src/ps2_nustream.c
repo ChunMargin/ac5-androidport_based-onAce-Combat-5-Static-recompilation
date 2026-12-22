@@ -6,7 +6,11 @@
 #include <string.h>
 
 #define NUSTREAM_STREAM_THRESH (256u << 10)
+#ifdef __ANDROID__
+#define NUSTREAM_WIN_BYTES     (512u << 10)
+#else
 #define NUSTREAM_WIN_BYTES     (128u << 10)
+#endif
 
 void ps2_spu2_decode_block(const u8 *, s16 *, int *, int *, u32 *);
 typedef struct {
