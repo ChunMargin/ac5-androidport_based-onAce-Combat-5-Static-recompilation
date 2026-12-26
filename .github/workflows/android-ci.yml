@@ -1,0 +1,57 @@
+# Copyright (c) 2026 Noe Marley Ginting
+# SPDX-License-Identifier: Apache-2.0
+
+name: Android CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-check:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run host invariant checks
+        run: |
+          python3 tools/check_gfxq_model.py
+          python3 tools/check_texture_index.py
+          python3 tools/check_upload_streams.py
+          python3 tools/check_gs_sampling.py
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Android NDK and CMake
+        run: |
+          yes | "${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;27.3.13750724" \
+            "cmake;3.22.1"
+
+      - name: Checkout SDL3 (pinned)
+        run: |
+          mkdir -p third_party/SDL3
+          git -C third_party/SDL3 init
+          git -C third_party/SDL3 remote add origin https://github.com/libsdl-org/SDL.git
+          git -C third_party/SDL3 fetch --depth 1 origin 7de38f2db5d9e072ac0810b02bb02d5dabc5691d
+          git -C third_party/SDL3 checkout FETCH_HEAD
+
+      - name: Build Android debug, benchmark, and pure release APKs
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug assembleBenchmark assembleRelease

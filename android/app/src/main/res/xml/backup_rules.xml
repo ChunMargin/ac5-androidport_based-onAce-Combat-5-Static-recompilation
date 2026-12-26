@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="file" path="ps2_image.bin" />
+    <exclude domain="file" path="ps2_image.meta" />
+    <exclude domain="file" path="ac5_arm64_cache.bin" />
+    <exclude domain="file" path="ac5_pipelines.cache" />
+</full-backup-content>

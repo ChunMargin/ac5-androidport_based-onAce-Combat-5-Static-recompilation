@@ -1,0 +1,79 @@
+AeroEE — Clean-Room Android (arm64-v8a) PS2 Runtime
+Copyright (c) 2026 Noe Marley Ginting
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+==============================================================================
+Original Android Port Contributions
+==============================================================================
+
+Original Android (arm64-v8a) subsystems and clean-room features authored by
+Noe Marley Ginting (SPDX-License-Identifier: Apache-2.0) include:
+
+  - Clean-room Experimental Dynamic Aspect Ratio controller & built-in guest
+    16:9 Options menu lock / legacy save guard:
+      runtime/include/ps2_aspect.h
+      runtime/src/ps2_aspect.c
+
+  - Zero-stretch Repositionable Safe-Area HUD layout engine:
+      runtime/include/rn_hud_layout.h
+      runtime/src/rn/rn_hud_layout.c
+
+  - Clean-room on-device ISO/ELF loader, R5900 differential oracle interpreter,
+    and native ARM64 block-chained JIT compiler with relocatable disk cache:
+      runtime/include/ps2_cleanroom.h, runtime/src/ps2_cleanroom.c
+      runtime/src/ps2_r5900_interp.c
+      runtime/include/ps2_arm64_jit.h, runtime/src/ps2_arm64_jit.c
+      runtime/include/ps2_arm64_emit.h
+
+  - Android SDL3/Vulkan host integration, breakpoint-driven Mobile UI,
+    responsive edge-anchored Touch Overlay, synchronous ADB Agent Bridge,
+    performance telemetry, deterministic GSCAP2 replay benchmark, and tooling:
+      android/app/src/main/java/com/aeroee/android/AeroActivity.java
+      android/app/build.gradle.kts, android/build.gradle.kts, android/settings.gradle.kts
+      .github/workflows/android-release.yml
+      runtime/include/ps2_android*.h, runtime/src/ps2_android*.{c,cpp}
+      runtime/include/ps2_ui_internal.h, runtime/include/ps2_ui_mobile.h
+      runtime/src/ps2_ui_mobile.cpp
+      runtime/include/ps2_touch.h, runtime/src/ps2_touch.cpp
+      runtime/include/ps2_perf.h
+      scripts/ac5_adb.ps1, scripts/capture_scene.ps1
+
+  - Mobile Vulkan 1.3 TBDR/Mali/Adreno compatibility & optimization passes,
+    tile-local DATE, ARM64 NEON VU1 SIMD, native VU1 Hangar 3A6610, and
+    GS TRX / VIF UNPACK bulk fast-paths across modified runtime and shader
+    files (each carrying a modification notice header).
+
+==============================================================================
+Upstream Base Project Attribution
+==============================================================================
+
+This repository is derived from the Apache-2.0 PS2 runtime originally
+authored by sal063 and upstream contributors. Upstream credit for the
+original native renderer architecture, VU1 pipeline foundations, and HLE
+PS2 kernel/IOP/GS/SPU2 runtime remains with sal063 and upstream
+contributors under the Apache License, Version 2.0.
+
+==============================================================================
+Third-Party Components
+==============================================================================
+
+  - RecompSaveDoor.java (unchanged Android ContentProvider for verified
+    RecompLauncher save sync):
+      https://github.com/elripalda/RecompLauncher
+  - Dear ImGui (MIT License): third_party/imgui/LICENSE.txt
+  - Lua 5.4.9 (MIT License): third_party/lua/LICENSE.html
+  - SDL3 (zlib License, fetched separately into third_party/SDL3)
+  - libchdr (BSD 3-Clause License, with bundled LZMA SDK, Zstd, and dr_flac;
+    fetched separately into third_party/libchdr):
+    https://github.com/rtissera/libchdr
+
+==============================================================================
+Trademark & Legal Notice
+==============================================================================
+
+All third-party product names, console names, and trademarks belong to
+their respective owners. AeroEE is an independent, unofficial open-source
+runtime project not affiliated with or endorsed by any hardware
+manufacturer or game publisher. No copyrighted game files or disc assets
+are included in this repository.

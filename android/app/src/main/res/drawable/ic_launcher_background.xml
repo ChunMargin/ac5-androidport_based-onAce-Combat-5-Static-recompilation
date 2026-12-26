@@ -1,0 +1,29 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+
+    <!-- Base Background Gradient -->
+    <path android:pathData="M0,0 H512 V512 H0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="245.76"
+                android:centerY="215.04"
+                android:gradientRadius="348.16">
+                <item android:offset="0.0" android:color="#FF103822" />
+                <item android:offset="0.65" android:color="#FF06170E" />
+                <item android:offset="1.0" android:color="#FF020805" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle Tactical HUD Grid -->
+    <path
+        android:pathData="M128,0 V512 M256,0 V512 M384,0 V512 M0,128 H512 M0,256 H512 M0,384 H512"
+        android:strokeColor="#22C55E"
+        android:strokeWidth="1.5"
+        android:strokeAlpha="0.12" />
+</vector>

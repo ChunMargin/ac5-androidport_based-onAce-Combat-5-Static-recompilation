@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="ps2_image.bin" />
+        <exclude domain="file" path="ps2_image.meta" />
+        <exclude domain="file" path="ac5_arm64_cache.bin" />
+        <exclude domain="file" path="ac5_pipelines.cache" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="ps2_image.bin" />
+        <exclude domain="file" path="ps2_image.meta" />
+        <exclude domain="file" path="ac5_arm64_cache.bin" />
+        <exclude domain="file" path="ac5_pipelines.cache" />
+    </device-transfer>
+</data-extraction-rules>

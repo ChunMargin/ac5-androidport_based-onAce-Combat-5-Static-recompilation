@@ -1,0 +1,108 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+
+    <!-- Original geometric delta-wing jet and tactical radar icon -->
+    <group
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="0.64"
+        android:scaleY="0.64">
+
+        <!-- Outer tactical radar ring -->
+        <path
+            android:pathData="M256,48 A208,208 0 1,0 256,464 A208,208 0 1,0 256,48 Z"
+            android:strokeColor="#22C55E"
+            android:strokeWidth="6"
+            android:strokeAlpha="0.35" />
+
+        <!-- Inner dashed-style range arc segments -->
+        <path
+            android:pathData="M256,96 A160,160 0 0,1 416,256"
+            android:strokeColor="#4ADE80"
+            android:strokeWidth="5"
+            android:strokeAlpha="0.55"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M256,416 A160,160 0 0,1 96,256"
+            android:strokeColor="#4ADE80"
+            android:strokeWidth="5"
+            android:strokeAlpha="0.55"
+            android:strokeLineCap="round" />
+
+        <!-- Cardinal HUD tick marks -->
+        <path
+            android:pathData="M256,30 V74 M256,438 V482 M30,256 H74 M438,256 H482"
+            android:strokeColor="#4ADE80"
+            android:strokeWidth="8"
+            android:strokeAlpha="0.85"
+            android:strokeLineCap="round" />
+
+        <!-- Subtle radar sweep crosshair diagonals -->
+        <path
+            android:pathData="M148,148 L178,178 M364,148 L334,178 M148,364 L178,334 M364,364 L334,334"
+            android:strokeColor="#22C55E"
+            android:strokeWidth="4"
+            android:strokeAlpha="0.4"
+            android:strokeLineCap="round" />
+
+        <!-- Afterburner exhaust chevron -->
+        <path
+            android:pathData="M234,378 L256,426 L278,378 L256,396 Z"
+            android:fillColor="#4ADE80"
+            android:fillAlpha="0.9" />
+        <path
+            android:pathData="M244,382 L256,408 L268,382 L256,392 Z"
+            android:fillColor="#F0FDF4" />
+
+        <!-- Primary delta-wing aircraft silhouette -->
+        <path
+            android:pathData="M256,74 L274,142 L280,192 L398,296 L398,324 L294,296 L288,336 L332,364 L332,382 L274,368 L266,378 L246,378 L238,368 L180,382 L180,364 L224,336 L218,296 L114,324 L114,296 L232,192 L238,142 Z"
+            android:strokeColor="#041009"
+            android:strokeWidth="6"
+            android:strokeLineJoin="round">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="256"
+                    android:startY="74"
+                    android:endX="256"
+                    android:endY="382">
+                    <item android:offset="0.0" android:color="#FFF0FDF4" />
+                    <item android:offset="0.45" android:color="#FF4ADE80" />
+                    <item android:offset="1.0" android:color="#FF16A34A" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Clean wing leading-edge bevel lines -->
+        <path
+            android:pathData="M236,204 L132,300 L132,309 M276,204 L380,300 L380,309"
+            android:strokeColor="#041009"
+            android:strokeWidth="4"
+            android:strokeAlpha="0.35"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+
+        <!-- Central spine ridge -->
+        <path
+            android:pathData="M256,228 V364"
+            android:strokeColor="#041009"
+            android:strokeWidth="4"
+            android:strokeAlpha="0.4"
+            android:strokeLineCap="round" />
+
+        <!-- Minimalist dark cockpit canopy slit -->
+        <path
+            android:pathData="M256,144 L268,176 L264,218 L256,228 L248,218 L244,176 Z"
+            android:fillColor="#041009" />
+        <path
+            android:pathData="M256,154 L262,176 L260,204 L256,210 Z"
+            android:fillColor="#22C55E"
+            android:fillAlpha="0.55" />
+
+    </group>
+</vector>
